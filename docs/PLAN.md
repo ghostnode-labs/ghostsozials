@@ -28,70 +28,90 @@ Ziel: **eine föderierende Identität je Person** (`@name@social.<domain>`), alt
 Namensbedeutung: Ghost = Datenschutz/Unabhängigkeit von Big Tech, Node = dezentrales Netz, Labs = Open Source – daher: selbst betrieben, kein
 Tracking, kein US-Cloud-Dienst.
 
-**Nicht-Ziele (V1):** Mastodon-Client-API für Apps (Tusky/Ivory – eigene Etappe E13, nach dem Umzug), Relays, Video/Audio-Hosting, Umfragen
+**Nicht-Ziele (V1):** Relays, Video/Audio-Hosting (Frage 6), Umfragen
 erstellen, Zitate, Livestreaming, Stories, Direktnachrichten als eigenes Chatsystem (`direct` = Erwähnung wie bei Mastodon; GhostChat bleibt Chat).
 
 ---
 
 ## 2. Architekturentscheidungen (mit Begründung)
 
+**Entscheidung der Besitzerin 20.12.2026 (Frage 5): Laravel** („Laravel x Mastodon“) – die Abhängigkeit vom Framework ist akzeptiert.
+Damit wird Pixelfeds Laravel-Code (Modelle, Controller, Föderation, Medien, Sammlungen, Mastodon-Client-API) direkt nutzbar; Mastodons Ruby-Logik wird in die Laravel-Struktur portiert.
+
+**Bewertung Fork vs. neue Laravel-App (Opus, 20.12.2026):**
+| | **F: Pixelfed-Fork als Basis** (Empfehlung) | N: neue Laravel-App, Pixelfed-Teile übernehmen |
+|---|---|---|
+| Start | sofort lauffähig: Föderation (AP, WebFinger, NodeInfo, Signaturen), Medien-Pipeline, Sammlungen, Entdecken, Moderation/Admin, **Mastodon-Client-API v1/v2 (≈ 80 Routen) + OAuth (Passport)**, GhostID-OIDC-Anmeldung (`user_oidc_mappings`), ~380 Testdateien | leeres Gerüst; jede übernommene Pixelfed-Datei zieht Modelle/Services/Redis-Aufrufe nach sich |
+| GhostPictures-Umzug | **gleiches Schema** → Übernahme fast 1 : 1 (Abschnitt 11a) | eigener Importer |
+| Apps (Tusky/Ivory) | großteils schon da → Lücken vor dem Cutover schließen | alles neu |
+| Merge-Last | Upstream-Updates (Sicherheit!) mergen, ≈ 1–2 PT je Pixelfed-Release; begrenzt durch Patch-Disziplin (unten) | keine Merges, aber Sicherheitskorrekturen von Pixelfed von Hand nachziehen |
+| Ballast | Vue-Oberfläche, Horizon/Valkey, US-Integrationen (Expo, Pusher, Resend, Mailgun, S3) – abschalten/entfernen | nur was gebraucht wird |
+| Aufwand (B0–E12) | **≈ 78–103 PT** | ≈ 110–140 PT |
+Empfehlung **F**, weil Tempo, „halb Pixelfed / halb eigen“ und der GhostPictures-Umzug damit am billigsten werden; die Merge-Last ist bezahlbar, wenn eigene Änderungen gekapselt bleiben:
+**Patch-Disziplin:** Upstream als Git-Remote `upstream`, Basis = gepinnter Upstream-Commit; eigener Code in `app/Ghost/**`, `routes/ghost.php`, `config/ghost.php`, `database/migrations/ghost_*`,
+`resources/ghost/**`; Eingriffe in Pixelfed-Dateien nur klein und markiert (`// GHOSTNODE: <Grund>` … `// /GHOSTNODE`), jede Änderung an einer Upstream-Datei steht in `docs/upstream-patches.md`;
+Upstream-Merge nur je Pixelfed-Release als eigener Zweig `work/upstream-<tag>` mit Opus-Prüfung (Föderation/Sicherheit).
+
 | Frage | Entscheidung | Begründung | Alternative (verworfen) |
 |---|---|---|---|
-| Sprache | **PHP 8.4** (Pixelfed verlangt `^8.4|^8.5`; auf dem Server läuft schon ein PHP-8.4-FPM-Pool für Pelican) | gleiche Sprache wie Webseite und Pixelfed → Pixelfed-Code lässt sich anpassen, Mastodon-Logik wird einmal von Ruby nach PHP übersetzt; Team kennt PHP | Ruby (Mastodon-Fork behalten): Doppelsystem, kein Gewinn |
-| Framework | **keins** – eigener schlanker Kern (Router, DB-Schicht, Vorlagen, Warteschlange), Bibliotheken nur gezielt und gepinnt | Pixelfed hängt stark an Laravel (Eloquent, Horizon, Redis, Passport); Übernahme „halb halb“ heißt Logik portieren (Services, Validatoren, Builder), nicht das Gerüst. Ein Laravel-Fork würde 1 : 1 Pixelfed-Updates erzwingen und GhostID-/Tor-Logik an Fremdcode koppeln. Eigener Kern = kleiner, prüfbar, wie die Webseite | Laravel + Pixelfed-Fork: schnell am Anfang, dauerhaft Merge-Last, Redis/Horizon-Betrieb, Rechte-Hooks überall im Fremdcode |
-| Datenbank | **MariaDB (Produktion) + SQLite (Entwicklung, Tests, Kleinstinstallation)** mit gemeinsamer SQL-Teilmenge, wie die Webseite | Regel der Webseite „SQLite und MySQL testen“; schnelle Tests ohne Dienst; MariaDB läuft schon auf dem Server (kein neues PostgreSQL/Valkey) | nur MariaDB (einfacher, aber langsame Tests); PostgreSQL (wie Mastodon, neuer Dienst) |
-| Warteschlange | DB-Tabelle `jobs` + **Worker-Prozess** `ghostsozials-worker` (systemd, PHP-CLI, `curl_multi`, ≤ 8 parallel/≤ 2 je Host), MariaDB `SKIP LOCKED` (≥ 10.6, **unsicher**: Serverversion prüfen), SQLite: ein Worker | kein Redis/Sidekiq; ein Daemon statt Minuten-Cron (Föderation braucht Sekunden-Latenz); Rückfall: Cron-Aufruf `bin/worker.php --once` | Redis + Bibliothek: zusätzlicher Dienst |
-| Cache | Datei/APCu + Tabelle `cache`; kein Redis | wenige tausend Konten, ein Server (Ziele Abschn. 15) | Valkey |
-| Medien | lokal unter `storage/media`, Neukodierung (GD oder Imagick, EXIF weg), später optional Storage Box | Datensparsamkeit; Speicher-Anbieter der Webseite (Hetzner) | S3 (US-Cloud-Gefahr) |
-| Oberfläche | serverseitig gerenderte Seiten + kleine Skripte (kein Single-Page-App-Zwang, keine Inline-Skripte), 4-Spalten-Raster, GhostNode-Look | Barrierefreiheit, CSP, kleiner Aufwand; Mastodon-React-Frontend wird **nicht** übernommen (Marke/Design/Umfang) | eigene React-App |
-| Anmeldung | nur GhostID über OIDC der Webseite (Dienst-App `ghostsozials`, Recht `social.access`) | Regel der Besitzerin; kein Passwort im Dienst | – |
-| Domain | Betrieb auf `social.<domain>` mit **derselben URL-Struktur wie Mastodon v5** – **beide** Schemata je Konto (`accounts.id_scheme`): alt `/users/<name>[/statuses/<id>]`, neu (Standard seit Mastodon 4.5) `/ap/users/<konto-id>[/statuses/<id>]`; dazu `/inbox`, `/actor`, `/@name`, `/@name/<id>`, `/contexts/<a>-<b>` | Umzug ohne Identitätswechsel (Abschnitt 11) | neue Struktur + Move für alle |
-
-Nebenbedingungen: keine Cloud-Dienste von US-Anbietern; externe Bibliotheken nur mit geprüfter Lizenz, gepinnt, in `THIRD-PARTY.md`.
+| Basis | **Fork von Pixelfed** im Repo `ghostsozials`, Upstream-Historie per `git merge --allow-unrelated-histories` (E0), Basis-Commit: **Tag v0.15.2 = `b19607f1315b`** (dieselbe Version wie GhostPictures in Betrieb) – **unsicher**: Laravel-Version im Tag prüfen; der Klon-Stand `665d9f9cc4` (dev, 30.11.2026) nutzt Laravel 13.43.0 | siehe Bewertung | neue Laravel-App (N) |
+| Sprache/Framework | **PHP 8.4 + Laravel** (Version exakt aus der `composer.lock` des Basis-Commits, im dev-Stand `laravel/framework v13.43.0`, **MIT** – mit AGPL-3.0-only vereinbar); alle Pakete per `composer.lock` gepinnt | Pixelfed läuft so schon auf dem Server (PHP-8.4-FPM) | eigener Kern ohne Framework (bis 20.12. geplant, durch Frage 5 ersetzt) |
+| Lizenzen der Abhängigkeiten | geprüft in `composer.lock` (dev-Stand): 133 MIT, 7 BSD-3, 2 BSD-2, 3 Apache-2.0, 1 LGPL-2.1+, 1 LGPL-3.0+, 2 Mehrfachlizenz (BSD-3/GPL) → **alle mit AGPL-3.0-only vereinbar**; Liste in `THIRD-PARTY.md` (Werkzeug erzeugt sie aus `composer.lock`) | Regel der Webseite | – |
+| Datenbank | **MariaDB in Produktion**; Tests auf **SQLite im Speicher** (wie Pixelfeds `phpunit.xml`) **und** MariaDB (Lead/CI) | Pixelfed-Migrationen sind MySQL/PostgreSQL-orientiert → SQLite nur für Tests, kein SQLite-Betrieb | SQLite-Kleinstbetrieb (entfällt) |
+| Warteschlange/Cache | **Laravel-Queue + Horizon auf Valkey** (eigene Instanz, nur Unix-Socket, BSD-3, wie bei GhostPictures schon in Betrieb) | Pixelfed ruft Redis an ~240 Stellen direkt auf (`Redis::` in 30 Dateien) – DB-Treiber nur mit großem Umbau; Valkey ist selbst betrieben, kein US-Dienst | Laravel-DB-Queue (würde den Fork stark verändern) |
+| Medien | lokal (`storage/`), Neukodierung mit Intervention Image (vips), EXIF weg; später optional Storage Box (Hetzner) | Datensparsamkeit | S3 (US-Cloud-Gefahr; Pixelfeds S3-Treiber bleibt aus) |
+| Oberfläche | Aufbau wie Mastodon, eigenes GhostNode-Design, volle Breite (Abschnitt 6a); Pixelfeds Vue-Bausteine werden umgebaut | Entscheidung der Besitzerin 20.12. | Pixelfed-Oberfläche unverändert |
+| Anmeldung | nur GhostID über OIDC der Webseite (Pixelfeds OIDC-Anmeldung, Dienst-App `ghostsozials`, Recht `social.access`); eigene Registrierung, Passwort-Login und lokale 2FA **aus** | Regel der Besitzerin | – |
+| US-Integrationen | Expo-Push, Pusher, Resend, Mailgun, S3 per Konfiguration **aus** und aus dem Standard entfernt; Web-Push nur Opt-in (5a.9) | CLOUD-Act-Regel | – |
+| Domain | Betrieb auf `social.<domain>` mit **derselben URL-Struktur wie Mastodon v5** – **beide** Schemata je Konto (`id_scheme`): alt `/users/<name>[/statuses/<id>]`, neu (Standard seit Mastodon 4.5) `/ap/users/<konto-id>[/statuses/<id>]`; dazu `/inbox`, `/actor`, `/@name`, `/@name/<id>`, `/contexts/<a>-<b>`; Pixelfed-Pfade (`/p/…`, `/c/…`, `/f/inbox`, `/i/actor`) bleiben | Umzug ohne Identitätswechsel (Abschnitt 11) | neue Struktur + Move für alle |
 
 ---
 
 ## 3. Module (Verzeichnisse siehe `CLAUDE.md`)
 
-1. **Kern**: Konfiguration, Router, DB-Schicht + Migrationen, Vorlagen, i18n (de/en/fr/ja, `assets/i18n/*.tsv` wie die Webseite), Protokoll.
-2. **Site**: OIDC-Client, signierte Webseiten-API (Client + Empfänger), `gate_check()`, `perm_check()`, Audit-Weitergabe.
-3. **Konten/Actor**: lokale Konten, Schlüssel (RSA 2048, mehrere je Konto wie Mastodon `keypairs`, mit secretbox verschlüsselt), Actor-Dokument, WebFinger, NodeInfo, `host-meta`, Instanz-Actor.
-4. **Signaturen**: cavage-12 rein/raus, RFC 9421 rein (bei `Signature-Input`), Digest, Wiederholungsschutz, Schlüsselwechsel.
-5. **Netzwächter**: SSRF-Schutz (https, Port 443, öffentliche IP nach DNS festgenagelt, 10 s, 1 MB, ≤ 2 Weiterleitungen) – Vorbild eigene Webseite `netguard.php`.
-6. **Inhalte**: Bereinigung (aus Webseite-E0), Linkify, Erwähnungen, Hashtags, Emoji-Anzeige fremder Server (nur Bild über Proxy), Inhaltswarnung.
-7. **Medien**: Upload-Pipeline (≤ 10 Bilder, Alt-Text, Fokuspunkt, Blurhash, Größen, EXIF weg), Medien-Proxy (≤ 5 GB, 14 Tage).
-8. **Beiträge/Sichtbarkeit**: Status-Modell, 4 Sichtbarkeiten (öffentlich, nicht gelistet, nur Folgende, Direkt), Antworten, Boosts, Favoriten, Lesezeichen, Bearbeitungsverlauf, Löschen mit Tombstone.
-9. **Timelines**: Start, Lokal, Föderiert, Hashtag, Profil, Entdecken (Raster), Thread.
-10. **Föderation raus/rein**: Zustellung (Shared Inbox, Parallelität, Host-Zustand), Inbox-Verarbeitung, Abruf, Folgen/Accept/Reject/Undo/Move/Flag/Block.
-11. **Moderation**: Server-Stufen (`none|silence|suspend|reject_media|adult`), Meldungen, Filter, AutoMod-Wortlisten, Konto-Sperren, Audit, Recht `federation.moderate`.
-12. **Fotos (Pixelfed-Teil)**: Foto-Beitrag, Profil-Raster, Sammlungen/Alben, Entdecken, Alt-Text-Erinnerung, Bildpipeline.
-13. **Benachrichtigungen**: Liste, Filter, Web-Push (nur Opt-in mit US-Anbieter-Hinweis, Abschnitt 5a.9), E-Mail nie.
-14. **Import/Export**: Mastodon-Importer, Konto-Export (Beiträge, Follower, Sperren), `Move`.
-15. **Betrieb**: Root-Script-Modul, Backup-Hook, Update, Prüfung (`ghostnode check`), Metriken.
+Herkunft je Modul: **P** = Pixelfed (im Fork vorhanden, ggf. gehärtet), **M** = aus Mastodon portiert, **E** = eigen.
+1. **Kern** (P): Laravel, Pixelfed-Modelle, Migrationen; eigene Migrationen nur additiv als `ghost_*`.
+2. **Site** (E): GhostID-only-Anmeldung, signierte Webseiten-API (Client + Empfänger), Middleware `gate_check`/`perm_check`, Audit-Weitergabe (Job).
+3. **Konten/Actor** (P + E): Actor-Dokument, WebFinger, NodeInfo, Instanz-Actor; **E**: mehrere Schlüssel je Konto (`ghost_profile_keys`, Fragment-keyId), Mastodon-URL-Schemata, Alt-Domain-Modus.
+4. **Signaturen** (P gehärtet + M): cavage rein/raus, RFC 9421 rein, Digest, Zeitfenster, keyId↔Actor (Abschnitt 5a).
+5. **Netzwächter** (E): SSRF-Schutz als Guzzle-/HTTP-Client-Middleware für **jede** ausgehende Anfrage – Vorbild eigene Webseite `netguard.php`.
+6. **Inhalte** (P + M): Bereinigung (Purify), Linkify/Erwähnungen/Hashtags (M `text_formatter`), Inhaltswarnung, Emoji fremder Server (nur über Proxy).
+7. **Medien** (P gehärtet): Upload ≤ 10 Bilder, Alt-Text, Fokus, Blurhash, EXIF weg; Medien-Proxy (E, 5a.5).
+8. **Beiträge/Sichtbarkeit** (P + M): Text- **und** Bildbeiträge, 4 Sichtbarkeiten, Antworten, Boosts, Favoriten, Lesezeichen, Bearbeitung, Löschen mit Tombstone.
+9. **Timelines** (P + M): Start, Lokal, Föderiert, Hashtag, Profil, Entdecken, Thread, Listen.
+10. **Föderation** (P + M): Zustellung, Inbox, Abruf, Folgen/Accept/Reject/Undo/Move/Flag/Block, `followers_synchronization`.
+11. **Moderation** (P + E): Pixelfed-Admin (Domain-Sperren, Meldungen, Autospam) an Webseiten-Rechte/Audit gebunden, Stufe `adult`, Recht `federation.moderate`.
+12. **Fotos** (P): Profil-Raster, Sammlungen/Alben, Entdecken, Alt-Text-Erinnerung.
+13. **Benachrichtigungen** (P): Liste, Filter, Web-Push nur Opt-in (5a.9), E-Mail nie.
+14. **Import/Export** (E + M): Mastodon-Importer, GhostPictures-Übernahme, Konto-Export, `Move`.
+15. **Client-API** (P + E): Mastodon-Client-API (Pixelfed `ApiV1Controller` u. a.), Lücken für Tusky/Ivory schließen, OAuth (Passport) mit GhostID-Anmeldung.
+16. **Betrieb** (E): Root-Script-Modul, Backup-Hook, Horizon/Valkey, Prüfung (`ghostnode check`).
 
 ---
 
-## 4. Datenmodell (additiv, SQLite + MariaDB)
+---
 
-Regeln wie in Plan Abschnitt 3 der Webseite: nur Ergänzen; eindeutige Schlüssel für lange URIs über `uri_h = sha256(uri)` (CHAR 64), URI als TEXT;
-IDs als **Snowflake-artige 64-Bit-Zahlen im selben Aufbau wie Mastodon** (48 Bit Millisekunden `<< 16` | 16 Bit Folge/Zufall; Mastodon
-`lib/mastodon/snowflake.rb`, nur Aufbau übernommen) – so liegen neue IDs zeitlich sortiert **hinter** den importierten, Kollision → eindeutiger Index + neuer Versuch.
-Mastodon-IDs sind `bigint` (geprüft im Schema v5.0.4; Instanz-Actor hat die feste ID **−99**, also vorzeichenbehaftet speichern). IDs in JSON/JS immer als **Text** (> 2^53).
+## 4. Datenmodell (Pixelfed-Schema + additive `ghost_*`-Tabellen)
 
-Kerntabellen (Auszug, Feldlisten im Bau-Auftrag der Etappe):
-- `accounts` (lokal und fremd): `id`, `uri_h`, `uri`, `id_scheme` (0 = `/users/<name>`, 1 = `/ap/users/<id>`, je Konto fest), `username`, `domain` (NULL = lokal), `display`, `note`, `avatar`, `header`, `fields` JSON, `locked`, `bot`,
-  `discoverable`, `indexable`, `moved_to`, `also_known_as` JSON, Zähler, `fetched_at`, `suspended`, `adult_mark` (Einhängepunkt).
-- `account_keys` (wie Mastodon-`keypairs`, mehrere Schlüssel je Konto): `account_id`, `fragment` (lokal, z. B. `#main-key` oder `#rsa-<hex>` – **keyId = Actor-URI + Fragment**), `uri` (fremd),
-  `type` (rsa/ed25519), `public_key`, `private_key_enc` (nur lokal, secretbox mit Schlüssel-Version), `revoked`, `expires_at`.
-- `local_users`: `account_id`, `gid_sub` (GhostID-Nummer, eindeutig), `locale`, `role_cache`, `perm_cache_at`, `settings` JSON.
-- `statuses`: `id`, `uri_h`, `uri`, `account_id`, `type` (note/photo), `text`, `html`, `summary` (CW), `sensitive`, `lang`, `visibility` (0 public, 1 unlisted, 2 followers, 3 direct),
-  `reply_to_id`, `reply_to_account`, `conversation_id`, `boost_of_id`, `adult_mark` (Einhängepunkt), `edited_at`, `created_at`, `deleted_at`, `local`.
-- `status_edits`, `media` (`id`, `status_id`, `ord` 0–9, `path`, `mime`, `w`, `h`, `alt`, `focus`, `blurhash`, `remote_url`), `mentions`, `tags` + `status_tags`.
-- `follows`, `follow_requests`, `blocks`, `mutes`, `favourites`, `bookmarks`, `notifications`, `filters`, `lists` (optional E8), `collections` + `collection_items` (Alben).
-  `follows`, `follow_requests`, `blocks` und `favourites` führen die **Aktivitäts-ID** (`uri`) – beim Import aus Mastodon übernommen, weil ein späteres `Undo` die alte ID nennen muss.
-- `deliveries` (`jobs`): Ziel-Inbox, Körper, Priorität (Delete zuerst), Versuche, nächster Versuch.
-- `inbox_queue`, `seen_activities` (7 Tage), `hosts` (Stufe, Software, Fehlerzähler, `dead_since`, Notiz), `reports`, `audit` (lokal; Kopie an Webseite), `tombstones`, `media_cache`, `cache`, `settings`.
-- Übernahme aus Webseite-E0 (`ap_objects`, `ap_hosts`, `ap_follows`, `ap_inq`, `ap_notif`, `ap_interact`, `ap_reports_out`, `ap_media_cache`, `ap_groups`, `ap_tombstones`): **Entwurf übernehmen, Namen/Spalten an das neue Modell anpassen** (eigene Tabellen `statuses` statt Zwischenspeicher `ap_objects`, weil GhostSocials fremde Beiträge als eigene Zeilen führt, die nach 60 Tagen ohne Interaktion bereinigt werden).
+Grundlage ist das **Pixelfed-Schema** des Basis-Commits (`profiles`, `users`, `statuses`, `media`, `followers`, `follow_requests`, `likes`, `bookmarks`, `collections`,
+`collection_items`, `notifications`, `user_filters`, `instances`, `reports`, `user_oidc_mappings`, …). Eigene Ergänzungen **nur additiv** als eigene Migrationen `ghost_*`
+(Upstream-Migrationen bleiben unverändert, damit Merges sauber bleiben); nie Daten löschen.
+
+**IDs:** Pixelfed vergibt Snowflake-IDs (`pixelfed/laravel-snowflake`, Epoche 10.02.2019, 22-Bit-Verschiebung → heute ≈ 1·10^18). Mastodon-IDs (48 Bit ms seit 1970 `<< 16`, heute ≈ 1,2·10^17)
+liegen in einem **anderen Zahlenbereich** → importierte Mastodon-IDs bleiben unverändert (sie stecken in den URIs), neue IDs sortieren automatisch dahinter; eindeutige Indizes fangen Restfälle.
+Die Snowflake-Worker-ID der neuen App unterscheidet sich von der GhostPictures-Instanz (keine Kollision bei der Übernahme). Instanz-Actor Mastodon = ID **−99** → eigene Zuordnung.
+IDs in JSON/JS immer als **Text** (> 2^53).
+
+Eigene Tabellen (Feldlisten im Bau-Auftrag der Etappe):
+- `ghost_profile_keys` (wie Mastodon-`keypairs`): `profile_id`, `fragment` (`#main-key`, `#rsa-<hex>` – **keyId = Actor-URI + Fragment**), `type`, `public_key`, `private_key_enc`, `revoked`, `expires_at`.
+  Pixelfeds `profiles.private_key` (Klartext) wird in diese Tabelle verschlüsselt überführt und danach leer gelassen (Migration mit Kopie im Backup davor).
+- `ghost_identity`: `profile_id`, `id_scheme` (0 = `/users/<name>`, 1 = `/ap/users/<id>`, 2 = Pixelfed), `home_domain` (Haupt- oder Alt-Domain), `legacy_uri`, `moved_to`, `also_known_as`.
+- `ghost_legacy_paths`: alte Pfade (`/system/media_attachments/…`, `/p/<name>/<id>` der Alt-Domain, `/c/<id>`) → Objekt.
+- `ghost_activity_ids`: alte Aktivitäts-IDs von Follow/Block/Like (aus Mastodon `follows.uri` usw.) – ein späteres `Undo` muss sie nennen.
+- `ghost_status_ext`: `adult_mark` (Einhängepunkt), Mastodon-Zusatzfelder ohne Pixelfed-Gegenstück (Kontext-URI, Zitat-Verweis zur Anzeige).
+- `ghost_hosts`: Stufe (`none|silence|suspend|reject_media|adult`), ergänzt Pixelfeds `instances`.
+- `ghost_site_nonce`, `ghost_audit_queue`, `ghost_sessions_gid` (GhostID-`sub` ↔ Sitzungen, für sofortiges Abmelden bei `user.changed`).
+- `ghost_tombstones` (übernommene gelöschte URIs → 410).
 
 ---
 
@@ -108,7 +128,7 @@ Timelines (8), Moderation (9), Datenschutz (10), Clubs als Gruppen (11), Perform
 3. **Vier Sichtbarkeiten** inkl. „nicht gelistet“ (`to` = Follower, `cc` = Public) – Entscheidung 18.1/4.
 4. **Fotos**: `Note` mit bis zu 10 `Image`-Anhängen (`name` = Alt-Text, `blurhash`, `focalPoint`, `width`/`height`), wie Pixelfed/Mastodon sie senden und lesen (Pixelfed-Beiträge kommen als `Note`; `Image`/`Page`-Varianten beim Lesen akzeptieren – **unsicher**, am Fixture je Software prüfen).
 5. **Abgeleitete Objekte**: `Announce` bei Boost; `Update` bei Bearbeitung; `Delete` mit `Tombstone`; `Move`; `Flag` über den Instanz-Actor; `Add/Remove` für `featured`.
-6. **Gruppen und Events** (FEP-1b12, `Event`) liefert GhostSocials für die Clubs der Webseite (Abschnitt 10, Etappe E11).
+6. **Gruppen und Events** (FEP-1b12, `Event`) liefert GhostSocials für die Clubs der Webseite (Abschnitt 10, Etappe E10a).
 7. **Aufbewahrung** 60 Tage fremde Beiträge ohne Interaktion; Medien-Proxy ≤ 5 GB, 14 Tage; Favoriten-Akteure werden gespeichert (Entscheidungen 18.1/3,5).
 8. **Offene Föderation mit Sperrliste**; allgemeine Sperrliste nicht öffentlich; eigenes Recht `federation.moderate`.
 9. **Test- und Staging-Betrieb**: bis zum Umzug föderiert die neue Instanz **nur mit einer Freigabeliste eigener Instanzen** (Alt-GhostSocials, Test-Instanz), weil jede föderierte Identität dauerhaft in fremden Servern steht.
@@ -127,11 +147,11 @@ Timelines (8), Moderation (9), Datenschutz (10), Clubs als Gruppen (11), Perform
 4. **Eigene Objekte abrufen:** „Nur Folgende“/„Direkt“-Beiträge per GET nur mit gültiger Signatur eines berechtigten Actors (Folgender bzw. Adressat), sonst 404 – Lecktest in E4.
 5. **Medien-Proxy:** nur Adressen, die in gespeicherten Objekten vorkommen (Zuordnung per ID, **keine** frei übergebene URL), Proxy-Links mit HMAC; nur JPEG/PNG/WebP/GIF nach Magic-Bytes,
    **kein SVG**, neu kodiert; Auslieferung mit `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Content-Disposition: inline`.
-6. **Uploads:** Größe vor dem Dekodieren prüfen (`getimagesize`, ≤ 40 Megapixel gegen Pixelbomben), GD bevorzugt; bei Imagick nur mit `policy.xml` (Formate JPEG/PNG/WebP/GIF, Speicher-/Zeitgrenzen);
+6. **Uploads:** Größe vor dem Dekodieren prüfen (`getimagesize`, ≤ 40 Megapixel gegen Pixelbomben); Pixelfeds Intervention-Image/vips-Pipeline nur mit Formatliste JPEG/PNG/WebP/GIF und Speicher-/Zeitgrenzen (Imagick, falls genutzt, nur mit `policy.xml`); Video aus (Frage 6);
    Dateiname nie vom Nutzer, Speicherpfad außerhalb von `public/`.
-7. **Schlüsselablage:** private Schlüssel nur `account_keys.private_key_enc` (libsodium secretbox, Schlüssel-Version vorn); Hauptschlüssel `GHOSTSOZIALS_KEY_SECRET` nur in
+7. **Schlüsselablage:** private Schlüssel nur `ghost_profile_keys.private_key_enc` (libsodium secretbox, Schlüssel-Version vorn; Pixelfeds Klartext-Spalte `profiles.private_key` wird geleert); Hauptschlüssel `GHOSTSOZIALS_KEY_SECRET` nur in
    `/etc/ghostnode/ghostsozials.env`; nie in Logs, Ausnahmen, Exporten oder Admin-HTML (Test „Schlüssel nie in Logs“).
-8. **Prozesse:** Code gehört root (nur lesbar), FPM-Pool und Worker laufen als Systembenutzer `ghostsozials` mit Schreibrecht nur auf `storage/` und `cache/`; der Importer liest PostgreSQL
+8. **Prozesse:** Code gehört root (nur lesbar), FPM-Pool und Horizon-Worker laufen als Systembenutzer `ghostsozials` mit Schreibrecht nur auf `storage/` und `bootstrap/cache/`; Valkey nur per Unix-Socket; der Importer liest PostgreSQL
    mit einer eigenen **nur-lesen**-Rolle.
 9. **Web-Push:** Zustellung läuft über den Push-Dienst des Browsers (Google, Apple, Mozilla = US-Anbieter) → **aus per Standard**, Einschalten nur durch die Person mit CLOUD-Act-Hinweis
    (Regel der Webseite); Inhalt Ende-zu-Ende verschlüsselt (RFC 8291), nur „neue Benachrichtigung“ ohne Text.
@@ -140,28 +160,44 @@ Timelines (8), Moderation (9), Datenschutz (10), Clubs als Gruppen (11), Perform
 
 ## 6. Fotofunktionen (Pixelfed-Teil)
 
-| Funktion | Umsetzung | Quelle |
-|---|---|---|
-| Foto-Beitrag, ≤ 10 Bilder | Upload-Pipeline (je Bild ≤ 10 MB Quelle, JPEG/PNG/WebP, GIF nur Standbild; neu kodiert, EXIF/GPS entfernt; Größen 2 560 px / 1 080 px / 400 px; Blurhash), Reihenfolge ändern, je Bild Alt-Text (Pflichthinweis, nicht Pflicht), Fokuspunkt | Pixelfed `app/Services/MediaPathService`, `app/Util/Media/*` (Anpassung, **unsicher** welche Teile ohne Laravel nutzbar); Bildneukodierung eigener Code |
-| Profil-Raster | 3-Spalten-Raster der Foto-Beiträge im Profil + Registerkarten „Beiträge / Fotos / Antworten / Alben“ | eigen (Idee Pixelfed) |
-| Sammlungen/Alben | benannte Sammlung eigener Foto-Beiträge, öffentlich/nicht gelistet/privat, Titelbild, Reihenfolge; föderiert als `featured`-ähnliche Collection (nur öffentliche) | Pixelfed `CollectionService`, `FeaturedCollectionService` (Anpassung) |
-| Entdecken-Raster | Raster aus öffentlichen Foto-Beiträgen (lokal + bekannt fremd), Filter Sprache/Tag, ohne Algorithmus-Tracking; Moderation: Sperren/Stufen gelten | Pixelfed `DiscoverService`, `DiscoverController` (Logik nachbauen, **unsicher**) |
-| Alt-Text | Erinnerung vor dem Senden, fehlender Alt-Text sichtbar markiert, Meldung „Beschreibung fehlt“ | eigen |
-| Sichtbarkeit/CW | wie Mikroblog | – |
-| Hashtags/Orte | Hashtags ja; Orte (Geo) **nein** (Datenschutz) | – |
-| Filter/Effekte, Stories, Videos | **nicht** in V1 | – |
+Im Fork **vorhanden** (Pixelfed), werden übernommen und an Regeln/Design angepasst: Foto-Beitrag mit bis zu 10 Bildern (je Bild ≤ 10 MB Quelle, JPEG/PNG/WebP, GIF nur Standbild,
+neu kodiert, EXIF/GPS entfernt, Blurhash, Alt-Text, Reihenfolge), Profil-Raster, Sammlungen/Alben (öffentliche föderiert), Entdecken-Raster (ohne Tracking, Sperren/Stufen gelten),
+Hashtags. **Entscheidung der Besitzerin 20.12. (Frage 6): V1 = Text-Beiträge und Bilder (≤ 10 je Beitrag), noch keine Videos**; Beitragslänge wie die jetzige Mastodon-Instanz
+(Wert in B0 ablesen, Standard 500). Pixelfeds Video-Upload, Stories, Filter/Effekte und Orte (Geo, Datenschutz) bleiben **aus**. Eigen dazu: Alt-Text-Erinnerung vor dem Senden,
+fehlender Alt-Text sichtbar markiert.
 
 ---
 
-## 7. Mastodon-Anteil (Ruby → PHP)
+## 6a. Oberfläche (Entscheidung der Besitzerin 20.12.2026)
 
-Zu portierende Logik (Referenz: **Upstream-Tag v5.0.4 = Commit `ba8e15a133`** – der Fork-Stand `3a7570e946` enthält 18 GhostNode-Commits und ist nicht die Quelle; jeweils mit Kopfzeile, Abschnitt 12):
-`app/lib/activitypub/{activity/*,parser/*,serializer,tag_manager}` (`linked_data_signature` **nicht** in V1: weitergeleitete Objekte werden stattdessen beim Ursprung neu abgerufen – kein JSON-LD-Kanonisieren als Angriffsfläche), `app/services/activitypub/{process_account,process_activity,fetch_remote_*,
-synchronize_followers,prepare_followers_synchronization}`, `app/lib/{text_formatter,status_cache_hydrator(Idee),feed_manager (Idee, Fan-out-on-read in PHP)}`,
-`app/validators/{status_length,status_pin,...}`, `app/models/concerns` (Sichtbarkeits-Regeln, `account_interactions`), `app/policies`, `app/lib/webfinger*`,
-`app/lib/request` (Signieren). **Nicht** portiert: React-Frontend, SCSS/Design, Maskottchen/Logos/Emoji-Sets, Sidekiq, Streaming-Server (Eigenbau über SSE/`nexus-live`, später).
-Mit „(Idee)“ markiert = nur gelesen, eigener Entwurf. Lizenz: **AGPL-3.0-or-later** (README „either version 3 … or any later version“, `package.json`) → in einem
-AGPL-3.0-only-Gesamtwerk zulässig (Wahl der Version 3); portierte Dateien behalten im Kopf `AGPL-3.0-or-later`.
+**Aufbau (Informationsarchitektur) wie die Mastodon-Weboberfläche, Aussehen eigenes GhostNode-Design.** Es wird nur das Layout-Prinzip übernommen – kein Mastodon-CSS,
+keine Mastodon-Bilder/-Icons/-Logos; Icons aus einem eigenen oder sauber lizenzierten Satz (in `THIRD-PARTY.md`).
+- **Linke Leiste:** Logo „GhostSozials“, Symbolzeile Start / Suche / Nachrichten / Benachrichtigungen / Profil, deutlicher Knopf **„Neuer Beitrag“** (die eine hervorgehobene Aktion),
+  Navigation Entdecken / Öffentliche Feeds / Lesezeichen, einklappbar **„Eigene Feeds“** (Feed erstellen, eigene Feeds = Listen), **„Abonnierte Hashtags“**, Moderation/Administration
+  (nur mit Recht), Fußzeile Über / Bedingungen / Datenschutz / Status / Verzeichnis + Version und **Quellcode-Link** (AGPL, Abschnitt 12).
+- **Profilseite:** Banner, Avatar, Name/Handle, Knöpfe Direktnachricht / Folgen, Zähler Follower / Folge ich / Beiträge / Dabei seit, Bio, bestätigte Link-Felder (`rel=me`),
+  Reiter Aktivitäten / Medien / Vorgestellt, Filter-Chips, angeheftete Beiträge.
+- **Abweichend von Mastodon – volle Breite (Regel der Webseite):** keine schmale Mittelspalte; der Inhalt nutzt die **ganze Breite zwischen den Leisten** im **4-Spalten-Raster**
+  (`sz-s|m|l|xl`): Beiträge in Timelines/Profil als Karten `sz-m` (Standard), Foto-Beiträge und der Reiter „Medien“ als Raster, Profilkopf `sz-xl`; optionale rechte Leiste
+  (Trends/Benachrichtigungen) → „Leiste | Inhalt | Leiste“; Fenster/Pop-ups (Verfassen, Bildansicht) immer zwischen den Leisten; 2 Spalten schmal, 1 Spalte am Telefon.
+- **Design:** GhostNode-Look (dunkel, Cyan/Gold) Standard, Theme „Warm“ optional; Apple-HIG-Grundsätze (Text ≥ 12 px, Kontrast ≥ 4,5 : 1 in jedem Theme, Trefferflächen ≥ 28/44 px,
+  sichtbarer Fokus, Tastatur, reduzierte Bewegung/Transparenz), keine Inline-Skripte (CSP). Texte Deutsch (i18n de/en/fr/ja).
+- **18+:** Feeds/Einträge eines geschützten Bereichs erscheinen nur nach bestandenem Tor; sonst steht nichts davon im HTML (Abschnitt 9).
+- **Abnahme der Oberflächen-Etappe:** Bildschirmfotos bei **1400 px und 390 px** Breite für Start, Profil, Medien-Reiter, Entdecken, Verfassen-Fenster; Raster **ohne Lücken und
+  Überlappungen**; automatische Prüfung Kontrast/Name-Rolle/Tastatur; kein Mastodon-Asset im Build (Prüfung per Liste).
+
+---
+
+## 7. Mastodon-Anteil (Ruby → PHP/Laravel)
+
+Referenz: **Upstream-Tag v5.0.4 = Commit `ba8e15a133`** (der Fork-Stand `3a7570e946` enthält 18 GhostNode-Commits und ist nicht die Quelle); jeweils mit Kopfzeile (Abschnitt 12).
+Portiert wird **nur, was Pixelfed nicht oder schwächer hat** – Ergebnis der Lückenanalyse in E4 (Sonnet, Liste in `docs/luecken.md`), voraussichtlich:
+`app/lib/activitypub/{activity/*,parser/*,tag_manager}` dort, wo Pixelfed Mastodon-Objekte nicht vollständig liest (Sichtbarkeit „nicht gelistet“/„Direkt“, CW, `Update`, `Move`, Kontext),
+`app/services/activitypub/{synchronize_followers,prepare_followers_synchronization}`, `app/lib/text_formatter`, `app/validators/{status_length,status_pin}`, Sichtbarkeits-Regeln
+(`app/models/concerns`, `app/policies`), Listen/Filter/abonnierte Hashtags, soweit Pixelfed sie nicht hat. Ziel in Laravel: Services/Jobs/Policies unter `app/Ghost/**`.
+`linked_data_signature` **nicht** in V1 (weitergeleitete Objekte werden beim Ursprung neu abgerufen – kein JSON-LD-Kanonisieren als Angriffsfläche).
+**Nicht** portiert: React-Frontend, SCSS/Design, Maskottchen/Logos/Emoji-Sets/Icons, Sidekiq, Streaming-Server.
+Lizenz: **AGPL-3.0-or-later** (README „either version 3 … or any later version“, `package.json`) → im AGPL-3.0-only-Gesamtwerk zulässig (Wahl der Version 3); portierte Dateien behalten `AGPL-3.0-or-later`.
 
 ---
 
@@ -183,14 +219,14 @@ Neues Modul `inc/modules/sozapi.php` + Endpunkt `sozapi.php` auf der Webseite; E
 | `state.get` | globaler Zustand: `maintenance`, `panic` (Not-Aus), `adult_off`, Version | JSON |
 | `perm.check` (`sub`, `perm`) | Live-Prüfung vor sensiblen Aktionen (Sperren, Admin) | `{ok}` |
 | `audit.write` (`sub`, `action`, `target`, `meta`) | Audit der Webseite (Moderation, Rollen, Sperren, Tor-Entscheidungen) | `{id}` |
-| `club.list` / `club.events` (E11) | öffentliche, gelistete Clubs/Events zum Föderieren (nie Mitgliederlisten, nie 18+) | JSON |
+| `club.list` / `club.events` (E10a) | öffentliche, gelistete Clubs/Events zum Föderieren (nie Mitgliederlisten, nie 18+) | JSON |
 
 **Webseite → GhostSocials** (`POST /siteapi`):
 | act | Zweck |
 |---|---|
 | `user.changed` (`sub`, Feld) | Rolle, Name, Bann, Löschung → Sitzungen sofort beenden; Bann/Löschung → Föderation (Delete Actor) anstoßen |
 | `state.changed` | Panik/Not-Aus/Wartung/Stufe geändert → Caches leeren, Zustellung ggf. anhalten |
-| `club.sync` (E11) | Club angelegt/geändert/entfernt → Group-Actor und Events aktualisieren |
+| `club.sync` (E10a) | Club angelegt/geändert/entfernt → Group-Actor und Events aktualisieren |
 | `ping` | Gesundheitsprüfung |
 
 Regeln: **fail closed** – antwortet die Webseite nicht innerhalb 2 s, gilt „nicht erlaubt“ für Tor, Moderation und Admin, und `state.get` gilt als „Panik an / 18+ aus“
@@ -200,7 +236,7 @@ Regeln: **fail closed** – antwortet die Webseite nicht innerhalb 2 s, gilt „
 `twofa_ok` (Regel der Webseite: Zentrale-Rechte nur mit 2FA); RootAdmin/Besitzerin-Regeln der Webseite gelten unverändert, weil `perms[]` von dort kommt.
 Anmeldung: OIDC Authorization Code **mit PKCE S256, `state` und `nonce`** (`oidc_service_client('ghostsozials', …, perm 'social.access')`, Weiterleitung exakt
 `https://social.<domain>/auth/oidc/callback`); `id_token` geprüft: nur RS256, Schlüssel aus JWKS der Webseite (`kid`), `iss` exakt, `aud` = Client-ID, `exp`/`iat`, `nonce`.
-Sitzung serverseitig (Tabelle), Cookie `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`, neue Sitzungs-ID nach Login; **CSRF-Marke + `Origin`-Prüfung auf jedem ändernden Aufruf**.
+Sitzung serverseitig (Laravel-Sitzung, Treiber Valkey/Datenbank), Cookie `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`, neue Sitzungs-ID nach Login; **CSRF-Marke (Laravel-Middleware, keine Ausnahmen außer Inbox/`/siteapi`) + `Origin`-Prüfung auf jedem ändernden Aufruf**; API-Tokens (Passport) nur für die Client-API (E11).
 Konto-Schlüssel `sub` = GhostID-Nummer; Benutzername **neuer** Konten = `preferred_username` mit Ausweichregel wie im Mastodon-Fork (Kollision/gesperrt → Nummer); importierte Konten
 behalten ihren Mastodon-Namen unverändert (URL-Stabilität). Keine zweite Passwort-/2FA-Abfrage (Regel der Webseite: 2FA beim Login).
 
@@ -225,8 +261,8 @@ Bau Sonnet, **Prüfung Opus (high)**, Tests: Leck-Tests (nichts im HTML, Suche, 
 1. **GhostSocials ist der einzige föderierende Server.** Die Webseite föderiert nach dem Umzug **nicht mehr selbst** (`activitypub.php`/`ap.php` Version 9.2 werden abgelöst).
    Grund: „keine zwei föderierenden Identitäten je Person“, eine Prüfstelle, ein Schlüsselbund, eine Sperrliste. Die GhostNode-Föderation 8.1 (`federation.php`, Ed25519, Partner-Server) ist ein anderes Protokoll und bleibt unberührt.
 2. **Bestehende Webseiten-Actors** (`@name@<hauptdomain>`): pro Konto, das bei der Webseite `ap_on` hat, wird beim Umzug ein GhostSocials-Konto angelegt (gleiche GhostID) und ein **`Move`** vom alten Actor gesendet (`movedTo`, `alsoKnownAs` beidseitig) – Follower ziehen mit. Die Webseite behält **12 Monate** nur eine schlanke „Alt-Antwort“: WebFinger, Actor-Dokument mit `movedTo`, 410/301 für Objekte, Schlüssel bleibt zum Signieren des `Move`; danach entfernen. Fremde Inhalte hat die Webseite nie gespeichert (9.2 „nur ausgehend“) – nichts zu migrieren außer Follower-Zeilen.
-3. **Clubs und Events** bleiben in der Webseite (Verwaltung, Mitglieder, Rechte). GhostSocials veröffentlicht öffentliche, gelistete Clubs als **Group-Actors** und Events als `Event` über die Webseiten-API `club.*` (Etappe E11) – nie Mitglieder, nie 18+. Die Club-Leitung schaltet „im Fediverse“ in der Webseite.
-4. **Mikroblog der Webseite** (`comm_posts` in `community.php`): **entschieden** – der öffentliche Beitragsstrom wandert nach GhostSocials (Fusion); `community.php` zeigt Links/einen eingebetteten Strom (signierte Lese-API oder Link, **unsicher**: Aufwand) und behält Profile, Clubs, Events, Chat. Alte `comm_posts` werden **nicht** föderiert migriert (Frage 3 wie empfohlen); auf Wunsch später ein Archiv-Import als lokale, nicht föderierte Beiträge (eigene kleine Aufgabe in E11).
+3. **Clubs und Events** bleiben in der Webseite (Verwaltung, Mitglieder, Rechte). GhostSocials veröffentlicht öffentliche, gelistete Clubs als **Group-Actors** und Events als `Event` über die Webseiten-API `club.*` (Etappe E10a) – nie Mitglieder, nie 18+. Die Club-Leitung schaltet „im Fediverse“ in der Webseite.
+4. **Mikroblog der Webseite** (`comm_posts` in `community.php`): **entschieden** – der öffentliche Beitragsstrom wandert nach GhostSocials (Fusion); `community.php` zeigt Links/einen eingebetteten Strom (signierte Lese-API oder Link, **unsicher**: Aufwand) und behält Profile, Clubs, Events, Chat. Alte `comm_posts` werden **nicht** föderiert migriert (Frage 3 wie empfohlen); auf Wunsch später ein Archiv-Import als lokale, nicht föderierte Beiträge (eigene kleine Aufgabe in E10b).
 5. Profil „GhostProfile“ der Webseite verlinkt das GhostSocials-Konto (`rel=me`, `alsoKnownAs`), nur auf Wunsch der Person; Bildquelle `picture`-Claim als Startavatar.
 6. **GhostStrip** (18+ Darkroom): **nicht Teil der Fusion**, bleibt eigener Dienst; nur der interne Einhängepunkt aus Abschnitt 9 – öffentlich keine Föderation.
 
@@ -254,13 +290,13 @@ fast alle) und alle Beitrags-IDs/-URIs unverändert übernehmen (`statuses.uri` 
 (g) `Move` nur für Konten, deren Handle sich ändert (Namensänderung) und für die Webseiten-Actors (Abschnitt 10).
 Was bei geänderten Actor-URLs möglich wäre: nur `Move` (Follower müssen zustimmen/folgen neu, Beiträge bleiben am alten Konto) – daher wird die URL-Struktur gehalten.
 **Bestandsaufnahme vor E2** (Lead, nur lesend, nur Zählungen, keine Inhalte): Anteil `id_scheme` 0/1, `keypairs` nach `type`/`local_fragment`, Anzahl Zitate (`quotes`), Sammlungen,
-Umfragen, Listen, Filter – das Ergebnis legt das Router-Schema in E0/E2 fest, nicht erst in E10.
+Umfragen, Listen, Filter – das Ergebnis legt das Router-Schema in E3 fest, nicht erst im Importer (B0).
 **Nicht übernommen (Datensparsamkeit):** Passwort-Hashes, OTP-/WebAuthn-Daten, Sitzungen, OAuth-Tokens/-Apps, Web-Push-Abos, IP-Adressen (`users.*_ip`, `login_activities`,
 `session_activations`, `ip_blocks`), E-Mail-Adressen (gehören zur GhostID), Admin-Notizen nur nach Entscheidung.
 
 **Schritte:**
-1. **Vorbereitung** (vor E10): Bestandsaufnahme (Anzahl Konten, Beiträge, Medien-GB, Follower-Hosts, benutzte Funktionen: Listen, Umfragen, Filter, Boosts), Abzug der Mastodon-Tabellen auf Testserver, Ankündigung an alle Konten (≥ 30 Tage), Hinweis auf Verlust von Apps bis E13 (wenn Frage 2 so entschieden).
-2. **Importer** `ghostnode ghostsozials import-mastodon` (Lesezugriff auf PostgreSQL über `pdo_pgsql` mit eigener nur-lesen-Rolle; Schlüssel über den Container-Export aus (a)): `accounts`/`users` (GhostID über `identities`/OIDC-`sub`, `id_scheme`, `keypairs`, Profil, Felder), `statuses` (+ `media_attachments`, `mentions`, `tags`, `status_edits`, `polls` nur Anzeige), `follows`, `follow_requests`, `blocks`, `mutes`, `favourites`, `bookmarks`, `account_domain_blocks`, `domain_blocks` (→ `hosts`-Stufen), `custom_filters`, Fremdkonten als Referenz; Medien aus Paperclip-/Pfaden kopieren und neu kodieren. **Trockenlauf** mit Bericht (Zahlen, Fehler, nicht übertragbare Teile), idempotent, wiederholbar (Delta-Lauf).
+1. **Vorbereitung** (vor E8a, Zählungen schon in B0): Bestandsaufnahme (Anzahl Konten, Beiträge, Medien-GB, Follower-Hosts, benutzte Funktionen: Listen, Umfragen, Filter, Boosts), Abzug der Mastodon-Tabellen auf Testserver, Ankündigung an alle Konten (≥ 30 Tage), Hinweis: Apps müssen neu angemeldet werden, Lücken der Client-API siehe E11.
+2. **Importer** `ghostnode ghostsozials import-mastodon` (Lesezugriff auf PostgreSQL über `pdo_pgsql` mit eigener nur-lesen-Rolle; Schlüssel über den Container-Export aus (a)): `accounts`/`users` (GhostID über `identities`/OIDC-`sub`, `id_scheme`, `keypairs`, Profil, Felder), `statuses` (+ `media_attachments`, `mentions`, `tags`, `status_edits`, `polls` nur Anzeige), `follows`, `follow_requests`, `blocks`, `mutes`, `favourites`, `bookmarks`, `account_domain_blocks`, `domain_blocks` (→ `ghost_hosts`-Stufen), `custom_filters`, Fremdkonten als Referenz – Ziel ist das Pixelfed-Schema + `ghost_*` (Abschnitt 4), IDs unverändert; Medien aus Paperclip-/Pfaden kopieren und neu kodieren. **Trockenlauf** mit Bericht (Zahlen, Fehler, nicht übertragbare Teile), idempotent, wiederholbar (Delta-Lauf).
 3. **Staging**: GhostSocials auf eigener Test-Subdomain **auf demselben Server** mit Kopie des Abzugs, **Föderation hart aus** (Worker ohne Zustellung + Netzsperre nach außen – die Kopie enthält die echten
    privaten Schlüssel; eine einzige Zustellung von dort wäre nicht rückholbar), Zugriff nur Lead/Besitzerin, Kopie samt Schlüsseln nach der Probe löschen (personenbezogene Daten).
    Prüfung: Stichproben von Konten/Beiträgen/Medien, Schlüssel-Gleichheit (öffentlicher Teil je keyId), URL-Gleichheit, Leistungsmessung.
@@ -269,7 +305,7 @@ Umfragen, Listen, Filter – das Ergebnis legt das Router-Schema in E0/E2 fest, 
    **abarbeiten lassen** bis leer (nicht löschen), dann stoppen; Delta-Import; nginx `social.<domain>` auf GhostSocials umstellen; Federation einschalten; Beobachtung (Zustellungen, Fehlerquote, Inbox-Verkehr) 2 h.
 6. **Nach dem Umzug**: Mastodon-Container gestoppt, **Daten 30 Tage unverändert aufbewahrt** (Backup bleibt; mit der 14-Tage-Rotation liegen sie also bis zu 44 Tage vor), danach Rolle `social` stilllegen
    (`ghostnode mastodon remove` behält Daten laut bestehender Regel); `/@name/<id>` und `/@name` bleiben **echte Seiten** (das ist die `url` jedes Beitrags im Fediverse); nur `/web/…`, `/api/…`,
-   `/settings/…`, `/auth/…` → Hinweisseite (bis E13).
+   `/settings/…`, `/auth/…` → Hinweisseite; `/api/v1|v2/…` bedient die Client-API (E11).
 7. **Rückfall (Rollback)**: innerhalb der ersten 24 h: nginx zurück auf Mastodon, Mastodon-Daten unverändert → Beiträge, die in der Zwischenzeit nur in GhostSocials entstanden, gehen per Export (Outbox-JSON) und Wiedereinspielung **nicht automatisch** zurück (Bekanntgabe vorher). Danach nur Vorwärtskorrektur. Importer ändert Mastodon nie.
    Grenzen ehrlich: bereits gesendete `Delete`/`Undo`/`Accept` sind draußen nicht rückholbar, in GhostSocials angenommene Follows fehlen in Mastodon, Inbox-Eingänge dieser Zeit fehlen dort ebenfalls.
    **Empfehlung:** die ersten 2 h (Beobachtung) als **Schreibsperre** für lokale Konten fahren (Lesen + Inbox an) – dann ist der Rückfall in dieser Zeit fast verlustfrei; Inbox-Rohdaten dieser Zeit
@@ -278,7 +314,7 @@ Umfragen, Listen, Filter – das Ergebnis legt das Router-Schema in E0/E2 fest, 
 
 **Risiko:** Schlüssel-/ID-Übernahme ist der heikelste Teil (Opus-Prüfung, Sicherheit); Importer läuft nur mit Backup davor.
 **Backups:** der Backup-Tar enthält DB-Dump (mit `private_key_enc`) **und** `/etc/ghostnode` (mit dem Hauptschlüssel) – die Verschlüsselung schützt also nicht gegen jemanden mit dem Backup.
-Backups deshalb wie Geheimnisse behandeln (0600, nur root, Ablage nur eigener Server/Storage Box); ob `ghostnode-backup` verschlüsselt, prüft E9 (**unsicher**).
+Backups deshalb wie Geheimnisse behandeln (0600, nur root, Ablage nur eigener Server/Storage Box); ob `ghostnode-backup` verschlüsselt, prüft E7 (**unsicher**, Frage 10).
 **Datenschutz:** gleicher Verantwortlicher, gleicher Zweck, neues System → Ankündigung ≥ 30 Tage, Datenschutzerklärung (Besitzerin) vor dem Cutover anpassen, Ausschlussliste oben.
 
 ---
@@ -289,7 +325,7 @@ Backups deshalb wie Geheimnisse behandeln (0600, nur root, Ablage nur eigener Se
 Anmeldung per GhostID (Tabelle `user_oidc_mappings` = OIDC-`sub`, Recht `pixelfed.access`). Pixelfed-Adressen (geprüft im Klon, `routes/*.php`, `app/Models/{Profile,Status}.php`):
 Actor `https://pixel.<domain>/users/<name>` (keyId `#main-key`), Profil-HTML `/<name>`, Beitrag `/p/<name>/<id>` (+ `/activity`), Sammlung `/c/<id>`, Shared Inbox `/f/inbox`,
 Konto-Inbox `/users/<name>/inbox`, Instanz-Actor `/i/actor`, `followers_synchronization` vorhanden. Schlüssel liegen **unverschlüsselt** in `profiles.private_key` (bzw. Instanz-Actor-Tabelle).
-IDs: Pixelfed-Snowflake mit **eigener Epoche** (`config/snowflake.php`, 10.02.2019) – passt nicht zum Mastodon-Aufbau.
+IDs: Pixelfed-Snowflake (`config/snowflake.php`, Epoche 10.02.2019) – **gleiches Verfahren wie die neue App** (Fork), andere Worker-ID (Abschnitt 4).
 
 **Was fremde Follows am Leben hält (Analyse):** Ein fremder Server kennt die Person als `@name@pixel.<domain>` (Actor-URI + Schlüssel). Drei Wege:
 | Weg | Was bleibt | Was bricht | Bewertung |
@@ -300,21 +336,22 @@ IDs: Pixelfed-Snowflake mit **eigener Epoche** (`config/snowflake.php`, 10.02.20
 
 **Schritte (Weg A):**
 1. **Vorbereitung:** Bestandsaufnahme nur lesend (Konten, Beiträge, Medien-GB, Sammlungen, Stories, Videos, Follower-Hosts, Konten **ohne** GhostSocials-Gegenstück, Namenskonflikte).
-2. **Importer** `ghostnode ghostsozials import-pixelfed` (nur lesen, eigene MariaDB-nur-lesen-Rolle): `users`/`profiles` (GhostID über `user_oidc_mappings`), Schlüssel (sofort mit secretbox
-   verschlüsselt), `statuses` + `media` (Bilder neu kodiert; Videos nur, wenn Frage 6 es erlaubt, sonst Vorschaubild + Hinweis), `followers` (Pixelfed-Tabellen­namen am Klon prüfen), `likes`, `bookmarks`,
-   `collections` + `collection_items`, `user_filters` (Stumm/Block), `instances` (Sperren → `hosts`-Stufen). Importierte Pixelfed-Beiträge bekommen **neue interne IDs** (Mastodon-Aufbau), ihre
-   alte ID steht in `legacy_id` + `uri`; die Router-Tabelle `legacy_paths` bedient `/p/<name>/<alte-id>` und `/c/<id>`. Trockenlauf, idempotent, Delta.
+2. **Übernahme** `ghostnode ghostsozials import-pixelfed` (nur lesen, eigene MariaDB-nur-lesen-Rolle). Weil GhostSocials ein Pixelfed-Fork ist, ist es **dasselbe Schema** (Version vorher
+   angleichen: GhostPictures läuft auf v0.15.2 = Fork-Basis): Zeilen werden mit **gleichen IDs** übernommen (`users`, `profiles`, `statuses`, `media` + Dateien, `followers`, `follow_requests`,
+   `likes`, `bookmarks`, `collections` + `collection_items`, `user_filters`, `instances` → `ghost_hosts`), GhostID über `user_oidc_mappings`, Schlüssel sofort in `ghost_profile_keys`
+   verschlüsselt, jedes übernommene Konto bekommt in `ghost_identity` `home_domain = pixel.<domain>`, `id_scheme = 2` (URIs bleiben exakt). Videos (Frage 6: V1 ohne Video): Datei wird
+   übernommen und weiter ausgeliefert, nur neue Video-Uploads sind aus. Trockenlauf, idempotent, Delta.
 3. **Zuordnung je Person:** gleiche GhostID mit GhostSocials-Konto → Pixelfed-Konto wird **Alt-Actor dieses Kontos** (Profilreiter „Fotos“ zeigt die alten Bilder mit); ohne GhostSocials-Konto →
-   GhostSocials-Konto wird angelegt (Benutzername: Pixelfed-Name, bei Kollision Ausweichregel, Frage 7); Pixelfed-Konten ohne GhostID (Altbestand) → nur Archiv, kein `Move`.
+   GhostSocials-Konto wird angelegt (Benutzername: Pixelfed-Name, bei Kollision Regel aus Frage 8); Pixelfed-Konten ohne GhostID (Altbestand) → nur Archiv, kein `Move`.
 4. **Staging/Generalprobe** wie Abschnitt 11 (Schritte 3–4), zusätzlich: `Move` an eigene Testinstanz, Follower ziehen um.
 5. **Cutover** (erst **nach** dem Mastodon-Cutover, weil die Ziel-Konten auf `social.<domain>` existieren müssen): Pixelfed auf Wartung, Warteschlangen abarbeiten, Delta-Import, nginx
    `pixel.<domain>` → GhostSocials (Alt-Domain-Modus), Prüfung, dann `Move` **gestaffelt** (≤ 50 Konten/h, damit fremde Server nicht drosseln).
 6. **Danach:** Alt-Domain-Modus bleibt **mindestens 12 Monate** (wie die Webseiten-Actors), danach nur noch WebFinger + Actor mit `movedTo` + 410; Pixelfed-Daten 30 Tage unverändert, dann
    Rolle stilllegen (`ghostnode pixelfed remove` behält Daten). Rückfall: in den ersten 24 h nginx zurück auf Pixelfed – **vor** dem ersten `Move`; nach `Move` nur Vorwärtskorrektur.
-7. **Nicht übernommen:** Passwörter, 2FA, Sitzungen, OAuth-Tokens/-Apps, IPs, E-Mails, Stories (laufen ohnehin ab), Direktnachrichten (**unsicher**, Frage 8), Pixelfed-Gruppen (Beta).
+7. **Nicht übernommen:** Passwörter, 2FA, Sitzungen, OAuth-Tokens/-Apps, IPs, E-Mails, Stories (laufen ohnehin ab), Direktnachrichten (Frage 9, Empfehlung: übernehmen), Pixelfed-Gruppen (Beta).
 
-**Technische Folge für den Kern (E0/E2):** „lokal“ heißt **Domain-Liste** (`social.<domain>` = Hauptdomain, `pixel.<domain>` = Alt-Domain nur für Altbestand/`Move`; die Webseiten-Actors
-der Hauptdomain behält die Webseite selbst, Abschnitt 10.2); Router, WebFinger, Signaturen und Tag-Manager arbeiten von Anfang an mit dem Host der Anfrage. Neue Konten nur auf der Hauptdomain.
+**Technische Folge für den Kern (E3):** „lokal“ heißt **Domain-Liste** (`social.<domain>` = Hauptdomain, `pixel.<domain>` = Alt-Domain nur für Altbestand/`Move`; die Webseiten-Actors
+der Hauptdomain behält die Webseite selbst, Abschnitt 10.2); Router, WebFinger, Signaturen und URI-Erzeugung arbeiten mit dem Host der Anfrage bzw. `ghost_identity.home_domain` (Risiko 6). Neue Konten nur auf der Hauptdomain.
 
 ---
 
@@ -322,18 +359,32 @@ der Hauptdomain behält die Webseite selbst, Abschnitt 10.2); Router, WebFinger,
 
 | | Mastodon | Pixelfed | GhostSocials |
 |---|---|---|---|
-| Lizenz (geprüft in den Klonen 20.12.2026) | AGPL-3.0 (`LICENSE`), `package.json`: AGPL-3.0-or-later | AGPL-3.0 (`LICENSE`), `composer.json`: AGPL-3.0-only | **AGPL-3.0-only** |
-| Stand | v5.0.4 (Fork `ghostnode-labs/mastodon`, Basis 3a7570e946) | Zweig nach v0.15.0, Commit 665d9f9cc4 (Fork `ghostnode-labs/pixelfed`) | – |
+| Lizenz (geprüft in den Klonen 20.12.2026) | **AGPL-3.0-or-later** (`LICENSE` AGPL-3.0; README „or any later version“; `package.json`) | **AGPL-3.0-only** (`LICENSE`; `composer.json`) | **AGPL-3.0-only** |
+| Stand | Upstream-Tag v5.0.4 = `ba8e15a133` (Referenzklon `ghostnode-labs/mastodon`; Fork-Stand `3a7570e946` ist **nicht** die Quelle) | Tag v0.15.2 = `b19607f1315b` (Basis des Forks, wie GhostPictures); Klon-Stand dev `665d9f9cc4` (30.11.2026, meldet 0.15.2) | Fork von Pixelfed + Mastodon-Ports + eigener Code |
 | Kompatibilität | gleiche Lizenzfamilie (AGPL-3.0); „or later“ erlaubt die Wahl 3.0 → mit AGPL-3.0-only vereinbar | AGPL-3.0-only = identisch | Gesamtwerk AGPL-3.0-only |
 
-Fremde Marken/Bilder: Namen „Mastodon“ und „Pixelfed“, Logos, Maskottchen, Emoji-Sets, Schriften werden **nicht** übernommen; Übersetzungs-Texte (Crowdin) nur mit Quellenvermerk und nur wenn sinnvoll (eigene i18n bleibt).
+Abhängigkeiten (Composer, dev-Stand): alle mit AGPL-3.0-only vereinbar (Abschnitt 2); Laravel = MIT.
 
-**Kennzeichnung (verbindlich):**
-1. Dateikopf oder Blockkommentar: `Copyright (c) <Urheber laut Datei/AUTHORS>`, `SPDX-License-Identifier: AGPL-3.0-or-later` (bzw. `-only` wie Original), `Ported-from: <Projekt> <Pfad> @ <Version/Commit>`, `Changes: <kurz>`.
-2. Zeile in `THIRD-PARTY.md` (Pflicht) **und** Eintrag `kind: code` in `inc/data/third-party.json` der Webseite für die Seite „📜 Quellen & Lizenzen“ (Webseite-Zweig `work/lizenzseite`/`work/sassets` – dort **unsicher**, ob die Datei schon existiert: im Hauptzweig steht bisher nur `docs/third-party.md`).
-3. `tools/check-provenance.php` (E0): bricht ab bei `Ported-from:` ohne Eintrag, Eintrag ohne Datei, fehlendem SPDX/Copyright, nicht erlaubter Lizenz; läuft in der Suite und später in der CI.
-4. Mehrere Quellen in einer Datei: ein Block je Herkunft. „Halb halb“ wird als Anteil **nicht** zugesichert, sondern über die Liste belegt; die Quellseite zeigt eine eigene Seite „GhostSocials“ (Besitzerin: gesonderte Seite).
-5. Gesamt-Hinweis in der Oberfläche (Fußzeile/„Über“): Quelltext-Link (AGPL-Angebot, `ghostnode-labs/ghostsozials`), Hinweis auf Mastodon/Pixelfed als Grundlage.
+**Kennzeichnung (verbindlich, an den Fork angepasst):**
+1. **Unveränderte Pixelfed-Dateien** behalten ihren Upstream-Zustand (keine Kopfzeilen hineinschreiben – das würde jeden Merge brechen). Herkunft und Lizenz stehen maschinenlesbar in
+   **`REUSE.toml`** (FSFE-REUSE-Standard: Pfade → `SPDX-FileCopyrightText: Pixelfed-Projekt und Beitragende`, `SPDX-License-Identifier: AGPL-3.0-only`, Basis-Commit) und in
+   `docs/upstream-manifest.txt` (Pfad + Git-Blob-Hash am Basis-Commit, vom Werkzeug erzeugt).
+2. **Von uns geänderte Pixelfed-Dateien:** markierte Blöcke `// GHOSTNODE: <Grund>` … `// /GHOSTNODE` plus Eintrag in `docs/upstream-patches.md` (Datei, Datum, Grund) – das erfüllt AGPL § 5 a
+   („prominent notices stating that you modified it, and giving a relevant date“).
+3. **Aus Mastodon portierte Dateien/Blöcke:** Kopf `Copyright (c) 2016-2026 Eugen Rochko & other Mastodon contributors`, `SPDX-License-Identifier: AGPL-3.0-or-later`,
+   `Ported-from: mastodon <Pfad> @ v5.0.4 (ba8e15a133)`, `Changes (JJJJ-MM-TT): <kurz>`; ein Block je Herkunft.
+4. **Eigene Dateien:** `SPDX-License-Identifier: AGPL-3.0-only`, `SPDX-FileCopyrightText: GhostNode Labs`.
+5. **`tools/check-provenance.php`** (E0, läuft in der Suite und CI; zusätzlich `reuse lint`): Fehler bei `Ported-from:` ohne Eintrag in `THIRD-PARTY.md`, Eintrag ohne Datei,
+   fehlendem SPDX/Copyright, nicht erlaubter Lizenz, geänderter Upstream-Datei ohne `GHOSTNODE`-Markierung/`upstream-patches.md`-Eintrag (Vergleich mit dem Manifest), und
+   Composer-Paket ohne erlaubte Lizenz (aus `composer.lock`).
+6. **Quellenseite der Webseite:** die Besitzerin wünscht eine **gesonderte Seite** „GhostSocials“ unter „📜 Quellen & Lizenzen“. Damit nicht zwei Listen von Hand gepflegt werden:
+   GhostSocials erzeugt `docs/third-party.json` im Feldformat der Webseite (`kind`, `name`, `version`, `where`, `source_url`, `licence`, `licence_note`, `copyright`, `note`, `date`,
+   `adult: false`) aus `THIRD-PARTY.md` + `composer.lock` + Manifest; die Webseite liest sie für die gesonderte Seite ein und führt in ihrer eigenen `inc/data/third-party.json` nur
+   **einen** Sammeleintrag `kind: programm` „GhostSocials“ (Verweis auf die Seite). Stand 20.12.: `inc/data/third-party.json` existiert bisher nur auf dem Webseiten-Zweig
+   `work/lizenzseite` (gesichert als `origin/backup/lizenzseite`), noch nicht auf `main`; dort gibt es schon einen `code`-Eintrag zu Pixelfed v0.15.2.
+7. Marken: Namen „Mastodon“/„Pixelfed“, Logos, Maskottchen, Emoji-Sets, Schriften werden in der Oberfläche **nicht** benutzt (Pixelfed-Branding im Fork wird ersetzt); genannt nur auf
+   „Über“/Quellenseite. Übersetzungen aus Pixelfed (`resources/lang`) dürfen bleiben (AGPL, Herkunft über `REUSE.toml`).
+8. Gesamt-Hinweis in der Oberfläche (Fußzeile/„Über“): Quelltext-Link auf **genau die laufende Version** (Tag/Commit, AGPL § 13), Hinweis auf Mastodon/Pixelfed als Grundlage.
 
 ---
 
@@ -347,82 +398,120 @@ Privatsphäre-Standard: neue Konten `discoverable` an, `indexable` aus (Entschei
 
 ## 14. Teststrategie (nur Mocks)
 
-- PHP-Suite `tests/*_test.php` auf **SQLite und MariaDB**; Netz über Haken `__net_http`/`__net_resolve`, **eigene Fixtures** (10 Dateien aus Webseite-E0 + je Software „mastodon-ähnlich“, „pixelfed-ähnlich“, „misskey-ähnlich“, „lemmy-Gruppe“, „mobilizon-Event“), nie echte Konten/Server.
-- Sicherheit: Signatur-Rundlauf und Fehlerfälle, SSRF/DNS-Rebinding, Medien-Proxy kein offener Proxy, Sichtbarkeits-Lecktests, Tor-Lecktests, Schlüssel nie in Logs, Importer-Schlüsseltest.
-- Importer: Fixture-Abzug (selbst erzeugte kleine Mastodon-Tabellenauszüge), Idempotenz, Trockenlauf, Delta.
-- Barrierefreiheit: automatisierte Prüfung (Kontrast, Name/Rolle, Tastatur) auf den Seiten; Raster-Layout-Test.
+- Pest/PHPUnit-Suite des Forks + eigene Tests unter `tests/Ghost/**` auf **SQLite im Speicher** (schnell, Helfer) **und MariaDB** (Lead vor jedem Merge, CI); Netz nur über
+  `Http::fake()`/Guzzle-Mock-Handler und einen gefälschten DNS-Auflöser im Netzwächter, **eigene Fixtures** (10 aus Webseite-E0 + je Software „mastodon-v5-ähnlich“, „pixelfed-ähnlich“,
+  „misskey-ähnlich“, „lemmy-Gruppe“, „mobilizon-Event“), nie echte Konten/Server.
+- Sicherheit: Signatur-Rundlauf und Fehlerfälle, SSRF/DNS-Rebinding, Medien-Proxy kein offener Proxy, Sichtbarkeits-Lecktests (inkl. „Nur Folgende“ per GET ohne Signatur), Tor-Lecktests,
+  Schlüssel nie in Logs, Importer-Schlüsseltest, CSRF/Sitzung, Webseiten-API-Testvektoren (gemeinsam mit der Webseite).
+- Importer: selbst erzeugte kleine Mastodon- bzw. Pixelfed-Tabellenauszüge, Idempotenz, Trockenlauf, Delta.
+- Upstream-Merges: vor jedem Merge volle Suite + Lecktests; Opus prüft Änderungen an Föderation/Signaturen/Sichtbarkeit.
+- Oberfläche: Bildschirmfotos 1400/390 px, Raster ohne Lücken, Kontrast/Name-Rolle/Tastatur automatisch.
 - Root-Skript: `tools/tests/server_root_test.sh` (Mock) für Rolle `ghostsozials`.
-- Kompatibilität mit echten Servern **nur durch den Lead** gegen eigene Instanzen (Alt-GhostSocials, Test-Instanz) mit Freigabeliste.
+- Kompatibilität mit echten Servern **nur durch den Lead** gegen eigene Instanzen (Alt-GhostSocials, GhostPictures, Test-Instanz) mit Freigabeliste.
 - Der Lead prüft vor jedem Merge selbst (Regel); Opus prüft Sicherheits-/18+-Etappen vor Merge.
 
 ---
 
 ## 15. Leistungsziele
 
-Inbox p95 < 50 ms (prüfen + einreihen), Timeline-Seite p95 < 150 ms bei 100 000 Beiträgen (Fan-out-on-read, Keyset-Paginierung, Materialisierung `home_feed` erst bei Bedarf), Zustellung an 5 000 Follower in < 5 min (Shared Inbox,
-8 parallel), Worker-Speicher < 256 MB, Medien-Cache ≤ 5 GB. Lasttest in E12. SQLite nur für kleine Installationen/Tests (**unsicher**: Grenze bei ca. 50 Konten).
+Inbox p95 < 50 ms (prüfen + einreihen), Timeline-Seite p95 < 150 ms bei 100 000 Beiträgen, Zustellung an 5 000 Follower in < 5 min (Shared Inbox, Horizon-Worker),
+Worker-Speicher < 256 MB je Prozess, Medien-Cache ≤ 5 GB, Valkey < 512 MB. Lasttest in E12. Kein SQLite-Betrieb.
 
 ---
 
 ## 16. Betrieb
 
-Neue Root-Script-Rolle `ghostnode ghostsozials install|update|backup|status|remove|import-mastodon|rollback|check` als Modul `server/module/NN-ghostsozials.sh` (gn-Block, eigene Mock-Testdatei wie `mastodon_root_test.sh`):
-eigener Systembenutzer, **PHP-8.4-FPM-Pool**, eigene MariaDB-Datenbank/-Benutzer (Geheimnisse in `/etc/ghostnode/ghostsozials.env`, einmal erzeugt), systemd `ghostsozials-worker.service` (+ Timer für Bereinigung), nginx-vhost, TLS wie die anderen Dienste, feste Version (Tag + SHA-256 oben im Modul), Backup-Hook `/etc/ghostnode/backup.d/` (DB-Dump + `storage/` + `data/keys`), `ghostnode check` meldet Warteschlange/Fehlerquote. Vor Update immer `ghostnode backup`. Kein US-Cloud-Dienst. Ablauf der Domain-Umstellung gehört nur in die Rolle `import-mastodon`/`cutover` (Abschnitt 11).
+Neue Root-Script-Rolle `ghostnode ghostsozials install|update|backup|status|remove|import-mastodon|import-pixelfed|cutover|rollback|check` als Modul `server/module/NN-ghostsozials.sh`
+(Vorlage: das bestehende `66-pixelfed.sh` – gleiche Bausteine; eigene Mock-Testdatei): eigener Systembenutzer `ghostsozials`, **PHP-8.4-FPM-Pool**, eigene MariaDB-Datenbank/-Benutzer,
+eigene **Valkey**-Instanz (nur Unix-Socket), systemd `ghostsozials-horizon.service` + Scheduler-Timer, nginx-vhost (nur `public/` und `index.php`), TLS wie die anderen Dienste,
+feste Version (Git-Commit + Prüfung oben im Modul, `composer install --no-dev` aus der `composer.lock`), Backup-Hook `/etc/ghostnode/backup.d/` (DB-Dump + `storage/` ohne Cache/Logs),
+`ghostnode check` meldet Warteschlange/Fehlerquote. Geheimnisse nur in `/etc/ghostnode/ghostsozials.env` (0640 root:ghostsozials, einmal erzeugt, nie überschrieben):
+`APP_KEY`, DB-Passwort, `GHOSTSOZIALS_SITE_SECRET`, `GHOSTSOZIALS_KEY_SECRET`, OIDC-Client-Geheimnis, Passport-Schlüssel, VAPID-Schlüssel, HMAC-Schlüssel des Medien-Proxys –
+die Laravel-`.env` im Code-Verzeichnis ist nur ein Verweis darauf. Vor Update immer `ghostnode backup`. Kein US-Cloud-Dienst. Domain-Umstellung nur über `cutover` (Abschnitte 11/11a).
 
 ---
 
 ## 17. Etappen
 
-Aufwand in Arbeitstagen **einer Person inkl. Tests**, grob (**unsicher** ±40 %; Portierung Ruby → PHP ist schwer zu schätzen). Routing: Sonnet baut; **Opus (high) prüft** alles zu Signaturen, Schlüsseln, Inbox/SSRF, Medien-Proxy, Anmeldung/Rechte, Tor/18+, Sperren, Löschen, Importer, Backups; Haiku: Hilfe, Texte, Übersetzung, Quellenrecherche, THIRD-PARTY-Pflege. Parallel-Grenze 6 Sonnet / 4 Haiku / 2 Opus.
+Aufwand in Arbeitstagen **einer Person inkl. Tests**, grob (**unsicher** ±40 %). Jede Etappe ist so geschnitten, dass **ein Sonnet-Helfer sie in einem Zug** schafft (≤ ~8 PT, eine klare
+Abnahme), eigener Zweig `work/<etappe>`, eigener Worktree. Routing: Sonnet baut (effort medium); **Opus (high) prüft** alles zu Signaturen, Schlüsseln, Inbox/SSRF, Medien/Upload,
+Anmeldung/Rechte, Tor/18+, Sperren, Löschen, Importer, Backups, Upstream-Merges; Haiku (low): Hilfe, Texte, Übersetzung, Quellenrecherche, THIRD-PARTY-Pflege. Grenze 6 Sonnet / 4 Haiku / 2 Opus.
 
 | Etappe | Inhalt / Lieferung | Abhängig von | Parallel zu | Aufwand | Abnahme | Routing |
 |---|---|---|---|---|---|---|
-| **E0 Fundament** | Repo-Gerüst, Router, DB-Schicht + Migrationen (SQLite+MariaDB), Konfig, i18n-Gerüst, `check-provenance.php`, Test-Runner + Netz-Haken; **Port der Webseite-E0** (`apfed.php`: Bereinigung, `ap_safe_url`, Host-Stufen mit Subdomain-Vererbung, Instanz-Actor + RSA-Schlüssel secretbox, `ap_accept_reason`-Gerüst, 10 Fixtures, 72 Tests) – die Webseiten-Helfer (`site_db`, `setting`, `audit`, `ap_base`, `ap_key_row`, `ap_seal`, `ap_sign`, `ap_clean`, `ap_url_ok`, `ap_url_host`, `ap_blocked`, `db_columns`) werden durch eigene Kern-Funktionen ersetzt | – | – | 6–8 | Suite grün SQLite + MariaDB; E0-Tests (72) portiert grün; Provenance-Prüfung grün; Instanz-Actor per Abruf gültig | Sonnet; Opus prüft Schlüssel/Bereinigung; Haiku THIRD-PARTY |
-| **E1 GhostID + Webseiten-API** | OIDC-Client, Sitzungen, `sozapi.php` (Webseite, eigener Zweig dort) + `/siteapi`, `gate_check`, `perm_check`, Audit, Zustand/Panik, Rollen-Cache, Fail-closed | E0 | E2, E3-Vorarbeit | 6–8 | Anmeldung nur mit GhostID; Bann/Rolle wirkt ≤ 30 s; Panik/Wartung wirkt; Webseite nicht erreichbar = Tor zu (Test) | Sonnet; **Opus Pflicht** (Auth, Rechte, Tor); Webseiten-Teil im Webseiten-Repo, Lead merged |
-| **E2 Konten/Protokoll-Kern** | Konten, Actor, WebFinger, NodeInfo, host-meta, Signaturen (cavage rein/raus, 9421 rein), Schlüsselwechsel, Wiederholungsschutz, Netzwächter, Abruf fremder Actors, Port Mastodon-Aktivitätsparser/-Serializer | E0 | E1, E3 | 9–12 | Rundlauf-Tests, SSRF-Tests grün; Actor kompatibel zu Mastodon-Fixture; fremder Actor holbar | Sonnet; **Opus Pflicht** (Signaturen, SSRF, Schlüssel) |
-| **E3 Mikroblog lokal + UI** | Beitrags-Modell, Sichtbarkeiten (4), CW, Sprache, Antworten, Boosts, Favoriten, Lesezeichen, Bearbeitung/Löschen, Hashtags, Erwähnungen, Timelines Start/Lokal/Hashtag, Profil, Benachrichtigungen lokal, Oberfläche im Raster, Tastatur, Barrierefreiheit | E0 (E1 für Login-Anbindung) | E1, E2 | 12–15 | Person kann alles lokal; Lecktest „Folgende/Direkt nie öffentlich“; a11y-Prüfung | Sonnet (UI Sonnet); Haiku i18n/Hilfe |
-| **E4 Föderation raus** | Zustellung (Worker, Shared Inbox, Host-Zustand, Priorität Delete), Note/Update/Delete/Tombstone/Announce/Like/Follow/Accept/Undo/Move/Flag, `featured`, Profilfelder | E2, E3 | E6-Foto-Backend | 8–10 | Gegenstelle (Mock + Alt-GhostSocials mit Freigabeliste) sieht alle 4 Sichtbarkeiten, Bearbeitung, Löschung | Sonnet; Opus prüft Zustellung/Sichtbarkeitsgrenzen |
-| **E5 Föderation rein** | Inbox (`inbox_queue`), `ap_accept_reason` echt, Verarbeitung aller Aktivitäten, Folgen nach außen, fremde Beiträge/Profile/Threads, Föderiert-Timeline, Suche nach Handle/URL, Medien-Proxy, Aufbewahrung 60/14 Tage, Benachrichtigungen rein, Web-Push | E4 | E6, E7-Planung | 12–15 | Beidseitig folgen mit Testinstanz; Unterhaltung 3 Ebenen; Medien nur über Proxy (CSP unverändert); sensible Medien im allgemeinen Bereich verworfen | Sonnet; **Opus Pflicht** (Inbox, Proxy, SSRF) |
-| **E6 Fotos (Pixelfed-Teil)** | Upload-Pipeline ≤ 10 Bilder, Alt-Text, Fokus, Blurhash, Raster im Profil, Sammlungen/Alben, Entdecken-Raster, Anzeige fremder Foto-Beiträge | E3 (lokal), E4/E5 für Föderation | E4, E5 | 10–12 | 10 Bilder/Beitrag, Alt-Text-Erinnerung, Raster, Alben föderiert (öffentlich), EXIF/GPS entfernt (Test) | Sonnet; Opus prüft Upload-/Proxy-Sicherheit |
-| **E7 Moderation + 18+-Einhängepunkte** | Server-Stufen inkl. `adult`, Konto-Sperren, Meldungen rein/raus, Filter/AutoMod, Admin-Ansicht, Audit, Recht `federation.moderate`, Markierung „🔞 18+-Inhalt“ + Meldegrund, Tor-Anbindung (`gate_check`), Not-Aus-Verhalten | E1, E5 | E6 | 8–10 | gesperrter Host: 0 Zustellung/0 Objekte; Lecktests Tor; Meldung ohne Namen; alles im Audit | Sonnet; **Opus Pflicht** (high) |
-| **E8 Komfort** | Listen, Folgen-Anfragen, Stumm/Blockieren feiner, Suche (lokal), Trends (lokal), Export/Import (eigenes Konto), Einstellungen, Sitzungs-/Geräteübersicht | E5 | E9, E11 | 6–8 | Funktionen laut Liste, Tests | Sonnet; Haiku Hilfe |
-| **E9 Betrieb** | Root-Script-Rolle, Backup-Hook, Update/Remove, `check`, CI (Suite + Provenance), Metriken, Logrotation | E0 (läuft früh mit) | alle ab E1 | 5–7 | Mock-Test `server_root_test.sh` grün; Probe-Install auf Staging; Backup+Restore getestet | Sonnet; **Opus Pflicht** (Backups, Rechte, Geheimnisse) |
-| **E10 Mastodon-Import + Cutover-Probe** | Importer (nur lesen), Trockenlauf, Delta, Medienkopie, Schlüssel/ID-Übernahme, Staging mit Abzug, Generalprobe, Rollback-Skript, Ankündigungstexte | E5, E7, E9 | E8, E11 | 8–12 | Trockenlauf-Bericht ohne Fehler auf Abzug; Schlüssel-/URL-Gleichheit 100 %; Rollback geprobt | Sonnet; **Opus Pflicht** (high); Haiku Ankündigung |
-| **E11 Webseite-Integration** | `club.*` API, Group-Actors, Club-Events, Verlinkung GhostProfile, Rückbau der Webseite-AP 9.2 mit `Move` + Alt-Antwort 12 Monate, `community.php`-Anbindung | E4, E5, E1 | E8, E10 | 8–10 | Club-Beitrag erscheint bei fremdem Abonnenten (Mock + Testinstanz); Move zieht Follower; nichts Nicht-Gelistetes/Mitglieder im Ausgang (Test) | Sonnet; Opus prüft Rechte/Gruppen; Webseiten-Teil im Webseiten-Repo |
-| **E12 Abschluss** | Lasttest (100 000 Beiträge, 5 000 Follower), Datenschutz-/Hilfe-Texte, i18n (de/en/fr/ja), Barrierefreiheits-Durchgang, README/Changelog, Quellenseite „GhostSocials“, Freigabe für den Umzug | E8, E10, E11 | – | 6–8 | Ziele Abschn. 15; alle Etappen abgenommen; THIRD-PARTY vollständig | Haiku Texte/Übersetzung, Sonnet Lasttest, Opus Gesamtprüfung Sicherheit |
-| **Cutover** (Besitzerin entscheidet) | Abschnitt 11, Schritte 5–7 | E12 | – | 1 + 2 h Beobachtung | Zustellungsquote ≥ 95 % nach 2 h; keine Schlüsselfehler | Lead (Opus berät) |
-| **E13 (optional)** | Teilmenge der Mastodon-Client-API (Tusky/Ivory), OAuth-App-Tokens über GhostID | Cutover | – | 12–18 (**unsicher**) | Test mit Mock-Client | Sonnet; Opus (OAuth) |
+| **B0 Bestandsaufnahme** | nur lesende Zählungen auf Mastodon (PostgreSQL) und GhostPictures (MariaDB): `id_scheme` 0/1, `keypairs` nach Typ/Fragment, Zitate, Sammlungen, Umfragen, Listen, Filter, Beitragslänge, Videos, Stories, Konten je GhostID, Namenskonflikte Mastodon ↔ Pixelfed; Laravel-Version im Tag v0.15.2 – keine Inhalte | – | E0, E1a | 0,5 | Zahlen in `docs/bestand.md` (nur Zahlen) | **Lead** auf dem Server |
+| **E0 Fork-Fundament** | Pixelfed-Basis-Commit mit Historie einbinden (`upstream`-Remote), `REUSE.toml` + Manifest + `check-provenance.php` + `reuse lint`, `THIRD-PARTY.md` aus `composer.lock`, Branding ersetzen (Name/Logo GhostSozials, keine Pixelfed-Bilder in der Oberfläche), US-Integrationen aus (Expo, Pusher, Resend, Mailgun, S3), Video/Stories/Geo aus, Konfiguration aus `/etc/ghostnode`, CI (Suite SQLite + MariaDB) | B0 (Basis-Commit) | E1a | 4–6 | Upstream-Suite grün auf SQLite + MariaDB; Provenance + `reuse lint` grün; keine US-Dienste im Standard (Test der Konfiguration) | Sonnet; **Opus prüft** (Lizenz, US-Regel); Haiku THIRD-PARTY |
+| **E1a Webseite: sozapi** (Webseiten-Repo) | `inc/modules/sozapi.php` + `sozapi.php`, Recht `social.access`, OIDC-Dienst-App `ghostsozials`, `user.changed`/`state.changed`-Sender; **gemeinsame Testvektoren** (HMAC, Antwort-Bindung) | Vertrag §8 | E0 | 3–4 | Webseiten-Suite SQLite + MySQL grün; Testvektoren grün | Sonnet; **Opus Pflicht** |
+| **E1b GhostID + Webseiten-API** | nur GhostID (Registrierung/Passwort/lokale 2FA aus), PKCE/state/nonce prüfen, `/siteapi`-Empfänger, Client, Middleware `gate_check`/`perm_check`, Audit-Job, Panik/Wartung, Rollen-Cache, Fail-closed inkl. 5-min-Schreibgrenze, Sitzungen bei `user.changed` beenden | E0, E1a (Testvektoren) | E2a, E2b, E4, E5 | 4–5 | Anmeldung nur mit GhostID; Bann/Rolle wirkt ≤ 30 s; Panik/Wartung wirkt; Webseite weg = Tor zu, Schreiben nach 5 min zu (Test) | Sonnet; **Opus Pflicht** |
+| **E2a Föderation härten** | Durchsicht + Härtung der Pixelfed-Föderation nach 5a.1–5a.4: Signaturen (cavage, RFC 9421 rein), keyId↔Actor, Zeitfenster, Inbox-Grenzen, „nie ungeprüft verarbeiten“, Netzwächter als HTTP-Middleware, Abruf „Nur Folgende“ nur berechtigt | E0 | E1b, E2b, E4, E5 | 4–5 | Fehlerfall-, SSRF/DNS-Rebinding- und Lecktests grün | Sonnet; **Opus Pflicht** |
+| **E2b Medien + Schlüssel** | Upload-Härtung (5a.6), Medien-Proxy (5a.5), `ghost_profile_keys` + Verschlüsselung (5a.7), Web-Push Opt-in (5a.9) | E0 | E1b, E2a, E4, E5 | 3–4 | EXIF/GPS weg, 40-MP-Grenze, kein SVG, kein offener Proxy; Schlüssel nie im Klartext/Log | Sonnet; **Opus Pflicht** |
+| **E3 Mastodon-Identität + Alt-Domain** | Mastodon-URL-Schemata (`/users/…/statuses/…`, `/ap/users/…`, `/@name/<id>`, `/contexts`, `/actor`, `followers_synchronization`), mehrere Schlüssel je Actor, Host-bewusste URL-Erzeugung, Alt-Domain-Modus (Abschnitt 11a), `Move`/`alsoKnownAs` | E2a, B0 | E4, E5 | 4–5 | Actor/Beitrag gleicht Mastodon-v5- und Pixelfed-Fixture byte-genau in URIs/keyId; Alt-Domain liefert `movedTo` | Sonnet; **Opus Pflicht** |
+| **E4 Mikroblog-Lücken (Mastodon-Port)** | Lückenanalyse Pixelfed ↔ Mastodon (`docs/luecken.md`), dann Port: reine Text-Beiträge, CW, 4 Sichtbarkeiten wie Mastodon, Antworten/Threads, Bearbeitung, Listen („Eigene Feeds“), Filter, abonnierte Hashtags, Beitragslänge aus B0, Anzeige von Umfragen/Zitaten | E0, B0 | E2a, E2b, E3, E5 | 6–8 | Lecktest „Folgende/Direkt nie öffentlich“; Fixture-Rundlauf Mastodon-Objekte; Provenance grün | Sonnet; Opus prüft Sichtbarkeit + Lizenz-Stichprobe |
+| **E5 Oberfläche** | Abschnitt 6a: Aufbau wie Mastodon, volle Breite, 4-Spalten-Raster, GhostNode-Design, Theme „Warm“, CSP ohne Inline-Skripte, i18n de/en/fr/ja | E0 (Endabgleich nach E4) | E1b–E4 | 6–8 | Bildschirmfotos 1400/390 px, Raster ohne Lücken/Überlappung, a11y-Prüfung, kein Mastodon-Asset | Sonnet; Haiku i18n/Hilfe |
+| **E6a Moderation** | Pixelfed-Admin an Webseiten-Rechte/Audit binden, Server-Stufen inkl. Sperrliste, Meldungen rein/raus, Filter/Autospam, Recht `federation.moderate` (nur mit `twofa_ok`) | E1b, E2a | E5, E7 | 4–5 | gesperrter Host: 0 Zustellung/0 Objekte; Meldung ohne Namen; alles im Audit | Sonnet; **Opus Pflicht** (high) |
+| **E6b 18+-Einhängepunkte** | Abschnitt 9: Markierung + Meldegrund, Stufe `adult`, `gate_check`-Anbindung, Not-Aus, `internal_peers`-Haken (leer) | E1b, E6a | E7, E10a | 3–4 | Lecktests Tor (HTML, Suche, Feed, OG, API, Föderation); Panik = keine Ausgabe | Sonnet; **Opus Pflicht** (high) |
+| **E7 Betrieb** | Root-Script-Rolle (Abschnitt 16), Backup-Hook, Horizon/Valkey, Update/Remove, `check`, Prozess-Rechte (5a.8), Logrotation | E0 | ab E1 alle | 5–6 | Mock-Test `server_root_test.sh` grün; Probe-Install auf Staging; Backup+Restore getestet | Sonnet; **Opus Pflicht** |
+| **E8a Mastodon-Importer** | Abschnitt 11: nur lesen, Schlüssel-Export im Container, `id_scheme`, Aktivitäts-IDs, Medien + alte `/system/…`-Pfade, Tombstones, Ausschlussliste, Trockenlauf, Delta – Ziel Pixelfed-Schema + `ghost_*` | B0, E2b, E3, E4 | E6, E10a | 6–8 | Trockenlauf-Bericht ohne Fehler auf Fixture-Abzug; Schlüssel-/URL-Gleichheit 100 % | Sonnet; **Opus Pflicht** (high) |
+| **E8b Mastodon-Cutover-Probe** | Staging ohne Zustellung, Generalprobe (inkl. `Undo` mit alter ID), Schreibsperre-Modus, Rollback-Skript, Ankündigungstexte | E8a, E7, E6a | E9a, E10b, E11 | 3–4 | Generalprobe grün; Rollback geprobt | Sonnet; **Opus Pflicht** (high); Haiku Ankündigung |
+| **E9a GhostPictures-Übernahme** | Abschnitt 11a: gleiches Schema → Zeilen übernehmen, Schlüssel verschlüsseln, Zuordnung je GhostID, Alt-Domain-Markierung, Trockenlauf, Delta | E3, E8a | E8b, E10b | 3–4 | Trockenlauf-Bericht; alte `/p/<name>/<id>` und `/c/<id>` liefern | Sonnet; **Opus Pflicht** (high) |
+| **E9b Alt-Domain + Move** | `pixel.<domain>` im Alt-Domain-Modus, `alsoKnownAs`, gestaffeltes `Move`, Staging/Generalprobe | E9a | E11, E12 | 3–4 | Follower ziehen bei Testinstanz um; Alt-Actor zeigt `movedTo` | Sonnet; **Opus Pflicht** (high) |
+| **E10a Clubs/Events** | `club.*` API, Group-Actors (FEP-1b12), Club-Events, Verlinkung GhostProfile | E1b, E2a | E8a, E8b | 5–6 | Club-Beitrag bei fremdem Abonnenten (Mock + Testinstanz); nie Mitglieder/Nicht-Gelistetes im Ausgang | Sonnet; Opus prüft; Webseiten-Teil im Webseiten-Repo |
+| **E10b Webseite-Rückbau + Community** | Rückbau Webseite-AP 9.2 mit `Move` + Alt-Antwort 12 Monate, `community.php` zeigt/verlinkt GhostSocials, optional Archiv der alten `comm_posts` (nicht föderiert) | E10a, E3 | E8b, E9a | 3–4 | Move zieht Follower (Testinstanz); Alt-Antwort liefert `movedTo` | Sonnet; Opus prüft; Webseiten-Teil im Webseiten-Repo |
+| **E11 Client-API (Tusky/Ivory)** | Pixelfeds Mastodon-Client-API (≈ 80 Routen v1/v2, Passport) gegen Tusky/Ivory-Erwartungen prüfen, Lücken schließen (Text-Beiträge, Listen, Filter, Sichtbarkeiten), App-Anmeldung über GhostID | E1b, E4 | E8b, E9b | 3–5 | Mock-Client-Tests der Kern-Abläufe (Anmelden, Timeline, Posten, Antworten, Benachrichtigungen) | Sonnet; **Opus Pflicht** (OAuth) |
+| **E12 Abschluss** | Lasttest, Datenschutz-/Hilfe-Texte, i18n-Durchgang, Barrierefreiheits-Durchgang, README/Changelog, Quellenseite „GhostSocials“ (`docs/third-party.json`), Freigabe für den Umzug | E5, E6b, E8b, E9b, E10b, E11 | – | 5–7 | Ziele Abschn. 15; alle Etappen abgenommen; THIRD-PARTY vollständig | Haiku Texte/Übersetzung, Sonnet Lasttest, Opus Gesamtprüfung Sicherheit |
+| **Cutover 1: Mastodon** (Besitzerin entscheidet) | Abschnitt 11, Schritte 5–7; danach Webseite-`Move` (E10b) einschalten | E12 | – | 1 + 2 h Beobachtung | Zustellungsquote ≥ 95 % nach 2 h; keine Schlüsselfehler | Lead (Opus berät) |
+| **Cutover 2: GhostPictures** (Besitzerin entscheidet) | Abschnitt 11a, Schritte 5–6, frühestens 1 Woche nach stabilem Cutover 1 | Cutover 1 | – | 1 + Move-Staffel | Alt-Domain antwortet; ≥ 95 % `Move` zugestellt | Lead (Opus berät) |
+| **Laufend: Upstream-Merge** | je Pixelfed-Release Zweig `work/upstream-<tag>` | E0 | – | 1–2 je Release | Suite + Lecktests grün, `upstream-patches.md` aktuell | Sonnet; **Opus Pflicht** |
 
-**Summe:** E0–E12 ca. **104–135 Personentage** (**unsicher**, ±40 %; in der Praxis mit 3–5 parallelen Helfern etwa 6–9 Wochen Kalenderzeit, abhängig von Prüf-Engpässen beim Lead).
-**Kritischer Pfad:** E0 → E2 → E4 → E5 → E7 → E10 → E12 → Cutover. Parallel: E1 neben E2/E3; E3 neben E2; E6 neben E4/E5; E8/E9/E11 neben E10. Der Webseiten-Teil (`sozapi.php`, Recht `social.access`, OIDC-Dienst-App, Rückbau 9.2) wird im Webseiten-Repo als eigene Zweige gebaut und vom Lead gemerged.
+**Summe:** B0–E12 ca. **78–103 Personentage** (**unsicher**, ±40 %; vorher ohne Framework 115–147) – mit bis zu 6 parallelen Sonnet-Helfern etwa **5–7 Wochen** Kalenderzeit; Engpass sind die
+Opus-Prüfungen (höchstens 2 gleichzeitig, 15 Etappen mit Prüfpflicht) und die Tests des Leads. Dazu laufend 1–2 PT je Pixelfed-Release.
+**Kritischer Pfad:** B0 → E0 → E2a → E3 → E8a (braucht auch E2b, E4) → E8b → E12 → Cutover 1 → Cutover 2.
+**Startwelle:** B0 (Lead) + E0 + E1a; nach E0 parallel **E1b, E2a, E2b, E4, E5, E7** (6 Sonnet); danach E3, E6a/E6b, E10a; dann E8a, E9a, E10b, E11.
+Der Webseiten-Teil (`sozapi.php`, Recht `social.access`, OIDC-Dienst-App, Rückbau 9.2, Clubs, gesonderte Quellenseite) wird im Webseiten-Repo als eigene Zweige gebaut und vom Lead gemerged.
 
 ---
 
 ## 18. Risiken
 
-1. **Aufwand/Umfang:** größtes Einzelprojekt; Gegenmittel: Etappen einzeln nutzbar, Mastodon bleibt bis zum Cutover.
-2. **Kompatibilität** der Föderation (jede Software deutet ActivityPub anders): Fixtures je Software, Tests mit Alt-GhostSocials, „unbekannt = verwerfen“.
-3. **Identitätsübernahme:** Schlüssel-/ID-Fehler beim Cutover = fremde Server lehnen Zustellungen ab; Gegenmittel Generalprobe, Rollback in 24 h, Opus-Prüfung.
-4. **Verlust von Apps** nach dem Umzug (bis E13).
-5. **Nicht gekennzeichnete 18+-Inhalte von außen:** Sperrstufen, Meldungen, AutoMod, Medien erst nach Klick bei unbekannten Hosts; Restrisiko bleibt.
-6. **Last/Missbrauch:** Inbox-Fluten, Spam: Einreihen, Budgets, Rate-Limits, Host-Zustand.
-7. **Rechtliches** (DSA-Pflichten für Hosting, Impressum, Meldewege): **unsicher**, vor E5/Cutover klären.
-8. **Lizenz-Fehler** bei Teilübernahme: `check-provenance.php`, Opus-Lizenzprüfung vor Merge jeder Portierung.
-9. **Pixelfed-Teile mit Laravel-Bindung**: Aufwand der Anpassung ist **unsicher**; Rückfall: Funktion eigen schreiben und nur als „Idee“ nennen.
+1. **Aufwand/Umfang:** größtes Einzelprojekt; Gegenmittel: Fork-Basis, Etappen einzeln nutzbar, Mastodon und GhostPictures laufen bis zu ihrem Cutover unverändert.
+2. **Kompatibilität** der Föderation (jede Software deutet ActivityPub anders): Fixtures je Software, Tests mit eigenen Instanzen, „unbekannt = verwerfen“.
+3. **Identitätsübernahme:** Schlüssel-/ID-/URL-Fehler beim Cutover = fremde Server lehnen ab oder sehen neue Konten; Gegenmittel B0 früh, Generalprobe, Rollback in 24 h, Opus-Prüfung.
+4. **Merge-Last des Forks:** Pixelfed ändert sich schnell (vor 1.0); Gegenmittel Patch-Disziplin (Abschnitt 2), eigener Code in `app/Ghost/**`, Merge je Release mit Opus-Prüfung. Fällt Pixelfed als Upstream aus,
+   bleibt der Fork lauffähig (AGPL), Sicherheitskorrekturen dann selbst.
+5. **Qualität der übernommenen Pixelfed-Föderation:** Pixelfed hatte öffentlich gewordene Sichtbarkeitsfehler (2025, Beiträge „Nur Folgende“ – Einzelheiten **unsicher**); Gegenmittel E2a als
+   Pflicht-Durchsicht vor jeder Föderation nach außen, Lecktests.
+6. **Kopplung an `APP_URL`:** Pixelfed erzeugt URIs an vielen Stellen aus einer einzigen Adresse (`config('app.url')`, > 200 Dateien mit `url(`) – Mastodon-Schemata und Alt-Domain brauchen eine
+   Host-bewusste URI-Erzeugung; Aufwand in E3 **unsicher** (Rückfall: Alt-Domain als schlanke eigene Controller-Gruppe nur für Altbestand).
+7. **Verlust von Apps** nach dem Umzug: gering, weil Pixelfed die Client-API großteils mitbringt (E11); App-Anmeldungen müssen neu gemacht werden (Tokens werden nicht übernommen).
+8. **Nicht gekennzeichnete 18+-Inhalte von außen:** Sperrstufen, Meldungen, Autospam/AutoMod, Medien erst nach Klick bei unbekannten Hosts; Restrisiko bleibt.
+9. **Last/Missbrauch:** Inbox-Fluten, Spam: Einreihen, Budgets, Rate-Limits, Host-Zustand.
+10. **Rechtliches** (DSA-Pflichten für Hosting, Impressum, Meldewege): **unsicher**, vor Cutover klären.
+11. **Lizenz-Fehler:** `check-provenance.php` + `reuse lint`, Opus-Lizenzprüfung vor Merge jeder Portierung.
+12. **Valkey-Abhängigkeit:** zusätzlicher Dienst je Instanz (wie GhostPictures); Ausfall = Warteschlange steht; `ghostnode check` meldet es.
 
 ---
 
 ## 19. Offene Fragen an die Besitzerin (mit Empfehlung)
 
-1. **Domain/URLs beim Umzug:** Neue Instanz übernimmt auf `social.<domain>` dieselbe URL-Struktur und die Schlüssel von Mastodon (Ersatz an Ort und Stelle, kein Move für die meisten)? **Empfehlung: ja**; bis dahin Test-Subdomain nur mit Freigabeliste eigener Instanzen.
-2. **Apps (Tusky/Ivory) nach dem Umzug:** Umzug trotzdem sofort, Client-API-Teilmenge (E13) danach? **Empfehlung: ja**, Ankündigung ≥ 30 Tage vorher mit Hinweis; sonst Umzug erst nach E13 (+ 3–4 Wochen).
-3. **Mikroblog der Webseite (`comm_posts`):** in GhostSocials aufgehen lassen, alte Beiträge nicht migrieren? **Empfehlung: ja** (Webseite behält Profile, Clubs, Events, Chat; zeigt/verlinkt den GhostSocials-Strom).
-4. **Webseite-Föderation 9.2 abschalten** mit `Move` und 12 Monate Alt-Antwort? **Empfehlung: ja**.
-5. **Framework:** eigener schlanker PHP-Kern statt Laravel/Pixelfed-Fork; Datenbank MariaDB + SQLite (Tests/Kleinstbetrieb)? **Empfehlung: ja** (Begründung Abschnitt 2); Laravel nur, wenn du lieber schnell starten und Pixelfed-Updates mitziehen willst (Merge-Last).
-6. **Umfang V1 bei Medien und Längen:** nur Bilder (≤ 10), keine Videos/Audio, Beitragslänge wie jetzt auf dem Mastodon-Server eingestellt? **Empfehlung: ja**; Video später (Speicher/Last), Länge: aktuellen Wert übernehmen (Standard 500, einstellbar bis 10 000).
+**Entschieden am 20.12.2026:** 1 Ersatz an Ort und Stelle auf `social.<domain>` = **ja** · 3 Community-Mikroblog geht auf = **ja** · 4 Webseiten-Föderation 9.2 mit `Move` ablösen = **ja** ·
+5 Framework = **Laravel** (Empfehlung des Plans: Pixelfed-Fork als Basis, Abschnitt 2) · 6 V1 = **Text + Bilder (≤ 10), keine Videos**, Länge wie jetzt ·
+2 (Lead, ohne Einwand) Cutover nicht von den Apps abhängig machen, Ankündigung ≥ 30 Tage; weil Pixelfed die Client-API großteils mitbringt, liegt E11 **vor** dem Cutover – wird sie nicht
+rechtzeitig fertig, findet der Cutover trotzdem statt. · Oberfläche: Aufbau wie Mastodon, volle Breite, eigenes Design (Abschnitt 6a). · GhostStrip nicht Teil der Fusion.
+
+**Noch offen:**
+7. **Fork-Basis bestätigen:** GhostSocials startet als **Fork von Pixelfed** (Tag v0.15.2, wie GhostPictures) statt als neue Laravel-App? **Empfehlung: ja** (≈ 25 PT weniger, GhostPictures-Umzug
+   fast 1 : 1, Apps großteils sofort); Preis: Pixelfed-Updates regelmäßig einmergen, Valkey bleibt.
+8. **Namenskonflikte bei der Fusion:** Hat dieselbe GhostID auf Mastodon und Pixelfed **verschiedene** Namen, behält das Konto den **Mastodon-Namen** (Hauptdomain), der Pixelfed-Name wird
+   Alt-Actor mit `Move`. Gehört derselbe Name auf beiden Seiten **verschiedenen** Personen, behält ihn die Mastodon-Person, die andere wählt beim ersten Anmelden einen neuen. **Empfehlung: ja.**
+9. **Direktnachrichten aus GhostPictures** mit übernehmen (als „Direkt“-Beiträge der Person)? **Empfehlung: ja** (eigene Daten der Personen, gleicher Betreiber; Ankündigung nennt es).
+10. **Backups verschlüsseln:** Das tägliche Backup enthält Datenbank **und** Schlüssel-Geheimnis zusammen; sollen die Backup-Dateien verschlüsselt werden (Schlüssel nicht auf dem Server)?
+    **Empfehlung: ja** – betrifft das ganze `ghostnode-backup`, nicht nur GhostSocials (eigene kleine Aufgabe im Webseiten-Repo).
 
 ---
 
 ## 20. Unsicher (Zusammenfassung)
 
-Aufwandsschätzung ±40 %; MariaDB-Version für `SKIP LOCKED`; ob alle Mastodon-IDs 64-bit numerisch sind; welche Pixelfed-Teile ohne Laravel nutzbar sind; ob schon `inc/data/third-party.json` auf der Webseite existiert; Verhalten fremder Server bei Schlüsseländerung (daher Schlüsselübernahme); RFC-9421-Verbreitung; Rechtliches (DSA); SQLite-Grenze; Event-Darstellung bei Mastodon; Aufwand für eingebetteten Strom in `community.php`.
+Aufwandsschätzung ±40 %; Laravel-Version im Tag v0.15.2; Aufwand Host-bewusste URIs im Pixelfed-Code (E3); Umfang der Pixelfed-Client-API gegenüber Tusky/Ivory; Anteil `id_scheme` 0/1 und
+Schlüssel-Fragmente in der Mastodon-DB (B0); Zitate/Sammlungen/Umfragen in der Mastodon-DB; Verhalten fremder Server bei Schlüsseländerung (daher Schlüsselübernahme); Move-Unterstützung
+je Software; RFC-9421-Verbreitung; Einzelheiten der Pixelfed-Sichtbarkeitsfehler 2025; ob `ghostnode-backup` schon verschlüsselt; Rechtliches (DSA); Event-Darstellung bei Mastodon;
+Aufwand für die `community.php`-Anbindung.
