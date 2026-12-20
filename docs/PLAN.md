@@ -1,6 +1,8 @@
 # GhostSocials (neu) – Plan
 
 Stand: 20.12.2026 · Status: **nur Plan, nichts gebaut** · Auftrag der Besitzerin vom 20.12.2026 · Repo `ghostnode-labs/ghostsozials`.
+**Wichtig:** Abschnitte 2–17 beschreiben Option **L** (Laravel/Pixelfed-Fork, Entscheidung Frage 5). Die Besitzerin prüft noch Option **R** (Mastodon-Fork in Ruby, Abschnitt 2b,
+Empfehlung von Opus) – **Frage 0**; bis dahin läuft nur B0.
 Markierung **„unsicher“** = nicht geprüft oder Schätzung mit großer Spanne – vor dem Bau nachsehen.
 Grundlage Protokoll: `docs/ghostcommunity-activitypub-plan.md` der Webseite (Zweig `origin/backup/gc-activitypub`, Abschnitte 1–18.2);
 dieser Plan übernimmt dessen Protokollteil und ersetzt dessen Weg A („GhostCommunity wird selbst AP-Server“) durch „GhostSocials ist der
@@ -64,6 +66,57 @@ Upstream-Merge nur je Pixelfed-Release als eigener Zweig `work/upstream-<tag>` m
 | Anmeldung | nur GhostID über OIDC der Webseite (Pixelfeds OIDC-Anmeldung, Dienst-App `ghostsozials`, Recht `social.access`); eigene Registrierung, Passwort-Login und lokale 2FA **aus** | Regel der Besitzerin | – |
 | US-Integrationen | Expo-Push, Pusher, Resend, Mailgun, S3 per Konfiguration **aus** und aus dem Standard entfernt; Web-Push nur Opt-in (5a.9) | CLOUD-Act-Regel | – |
 | Domain | Betrieb auf `social.<domain>` mit **derselben URL-Struktur wie Mastodon v5** – **beide** Schemata je Konto (`id_scheme`): alt `/users/<name>[/statuses/<id>]`, neu (Standard seit Mastodon 4.5) `/ap/users/<konto-id>[/statuses/<id>]`; dazu `/inbox`, `/actor`, `/@name`, `/@name/<id>`, `/contexts/<a>-<b>`; Pixelfed-Pfade (`/p/…`, `/c/…`, `/f/inbox`, `/i/actor`) bleiben | Umzug ohne Identitätswechsel (Abschnitt 11) | neue Struktur + Move für alle |
+
+
+### 2b. Vergleich: Option R (Ruby – unseren Mastodon-Fork ausbauen) vs. Option L (Laravel – Pixelfed-Fork + Mastodon-Port)
+
+Frage der Besitzerin 20.12.2026: „Was wäre, wenn wir Ruby mit nutzen?“ – **Option R** = GhostSocials wird **unser bestehender Mastodon-Fork** `ghostnode-labs/mastodon`
+(Rails + React, PostgreSQL + Valkey + Sidekiq, läuft schon auf `social.<domain>`; enthält bereits GhostID-Anmeldung mit Namen aus GhostNode, GhostNode-Theme, einstellbare Beitragslänge,
+Rollen-Abzeichen, Nachladen fremder Beiträge, Merges v5.0.1/v5.0.4) und bekommt die Pixelfed-Funktionen, das GhostNode-Layout, Tore/Webseiten-API, die GhostPictures-Übernahme und den
+`Move` der Webseiten-Föderation. **Option L** = Abschnitte 2–17 dieses Plans (Laravel, Pixelfed-Fork, Mastodon-Logik portiert, Mastodon an Ort und Stelle ersetzt).
+
+| Kriterium | **R: Mastodon-Fork (Ruby)** | L: Pixelfed-Fork (Laravel) |
+|---|---|---|
+| Aufwand bis zur fertigen Fusion | **≈ 52–74 PT** (Tabelle unten) | ≈ 78–103 PT (Abschnitt 17) |
+| Größtes Risiko | Layout-Umbau im React-Frontend (Merge-Last), Fotofunktionen neu | **Identitätsübernahme** von Mastodon (Schlüssel aus `keypairs` mit Rails-Verschlüsselung, zwei URL-Schemata, Aktivitäts-IDs, Medienpfade) + Kopplung an `APP_URL` |
+| Umzug Mastodon | **entfällt ganz** – Konten, Schlüssel, IDs, Follows bleiben, wo sie sind | Cutover 1 mit Importer, Staging, Generalprobe, Rückfall-Fenster |
+| Umzug GhostPictures | Pixelfed kann selbst `Move` (`ProfileMigration`, `MovePipeline` im Klon): Alias im GhostSocials-Konto setzen → Pixelfed-Konto zieht Follower um; alte Beiträge per Importer als **nicht zugestellte** lokale Beiträge (Archiv im Profil); GhostPictures bleibt 12 Monate nur lesend als Alt-Domain (kein Eigenbau) | Übernahme gleiches Schema + eigener Alt-Domain-Modus |
+| Apps (Tusky/Ivory) | **funktionieren sofort** (Referenz-API) | Pixelfeds Teilmenge, Lücken in E11 |
+| Reife der Föderation | **Referenzumsetzung** im Fediverse, aktive Sicherheitsfreigaben | Pixelfed weniger reif (Sichtbarkeitsfehler 2025), Pflicht-Härtung E2a |
+| Upstream-Merges | schon geübt (2 Merges in diesem Monat); Backend-Patches klein; **Layout-Umbau im Frontend erhöht die Last** → als eigener Baum `app/javascript/ghostnode/**` mit wenigen Einhängestellen | Pixelfed-Merges je Release, ähnliche Disziplin |
+| Server-RAM | Mastodon läuft schon (Puma, Sidekiq, Streaming, PostgreSQL, Valkey ≈ 2–3 GB); GhostPictures fällt nach 12 Monaten weg | zusätzlich PHP-Stack + Valkey; nach beiden Cutovern fallen Mastodon **und** Pixelfed weg → langfristig ≈ 1,5–2,5 GB weniger (**unsicher**) |
+| Lizenz | AGPL-3.0-or-later (Mastodon) → Fork bleibt so oder wird als AGPL-3.0-only ausgegeben; Pixelfed-Ideen nach Ruby portiert mit Kopfzeilen | AGPL-3.0-only |
+| Testbarkeit mit Mocks | RSpec + WebMock (Mastodon-Suite, sehr umfangreich) | Pest/PHPUnit + `Http::fake` |
+| GhostNode-Regeln | „SQLite + MySQL testen“ gilt nur für die Webseite, nicht für einen eigenen Dienst; PostgreSQL ist selbst betrieben (keine US-Cloud); Helfer arbeiten in Ruby/TypeScript | gleiche Sprache wie die Webseite (PHP) |
+| Tore/18+/Webseiten-API | in Ruby neu (Concern + Before-Action + Sidekiq-Job für Audit) – Aufwand wie in L; GhostID-Anbindung existiert schon | in PHP, Muster der Webseite direkt übertragbar |
+| Clubs als Gruppen | Mastodon kennt keine lokalen Group-Actors → Club als Dienstkonto (`Service`-Actor, teilt Club-Beiträge) oder Group-Actor neu bauen (**unsicher**, 6–8 PT) | Pixelfed hat Gruppen (Beta), FEP-1b12 einfacher |
+| Bilder je Beitrag | Konstante `Status::MEDIA_ATTACHMENTS_LIMIT = 4` auf 10 (kleiner Patch, wie die Zeichengrenze); fremde Mastodon-Server zeigen weiterhin höchstens 4 – **gilt für beide Optionen** | 10 vorhanden |
+| Oberfläche | Mastodon-Aufbau ist schon da (Abschnitt 6a = genau dieses Layout); nur volle Breite/Raster + Design ändern | Aufbau wie Mastodon neu bauen |
+
+**Empfehlung (Opus): Option R.** Sie streicht den gefährlichsten Teil des ganzen Vorhabens (Identitätsübernahme von Mastodon) ersatzlos, Apps und Föderation laufen ab dem ersten Tag,
+der Fork mit GhostID-Anmeldung existiert und wird schon gepflegt, und der Aufwand ist etwa ein Drittel kleiner. Der Preis: GhostSocials wird ein Ruby/React-Dienst neben der PHP-Webseite,
+der Layout-Umbau im React-Frontend muss gekapselt bleiben, und „halb Pixelfed“ heißt dann: Pixelfed-**Ideen und -Logik** nach Ruby portiert (Fotofunktionen) statt Pixelfed-Code direkt.
+L bleibt die bessere Wahl nur, wenn die Besitzerin **PHP/Laravel als Pflicht** für alle Dienste will oder den Mastodon-Stack (PostgreSQL/Sidekiq/Node-Streaming) dauerhaft loswerden möchte.
+→ **Frage 0** (Abschnitt 19). Bis zur Antwort startet **keine** Bau-Etappe (B0 ist für beide Optionen gleich und darf laufen).
+
+**Etappen Option R** (gleiche Regeln wie Abschnitt 17: ein Sonnet je Etappe, Opus prüft Sicherheit/18+, Haiku Texte):
+| Etappe | Inhalt | Abhängig von | Aufwand | Abnahme | Routing |
+|---|---|---|---|---|---|
+| **B0** Bestandsaufnahme | wie Abschnitt 17 (nur Zählungen) | – | 0,5 | `docs/bestand.md` | Lead |
+| **R0 Fork-Basis** | Repo `ghostsozials` = Mastodon-Fork (Zweig `ghostnode` übernehmen oder Repo umziehen – Lead entscheidet), REUSE/Provenance wie Abschnitt 12, `docs/upstream-patches.md`, CI (RSpec mit WebMock), US-Integrationen aus (z. B. Übersetzungs-/Push-Anbieter nur Opt-in) | – | 3–4 | RSpec grün; Provenance grün | Sonnet; Opus Lizenz/US |
+| **R1a** Webseite: sozapi | wie E1a | Vertrag §8 | 3–4 | Testvektoren grün | Sonnet; **Opus Pflicht** |
+| **R1b** Tore + Webseiten-API in Rails | Concern `GhostGate` (gate/perm/state, fail-closed, 5-min-Schreibgrenze), `/siteapi`-Empfänger, Audit-Sidekiq-Job, `user.changed` beendet Sitzungen; bestehende GhostID-Anmeldung prüfen (PKCE/state/nonce) | R0, R1a | 4–5 | wie E1b | Sonnet; **Opus Pflicht** |
+| **R2** Härtung + Schlüssel | Durchsicht der GhostNode-Patches, Netzwächter-Regeln (Mastodon hat schon SSRF-Schutz – prüfen), Medien-Proxy-/Upload-Grenzen, 10 Bilder je Beitrag | R0 | 3–4 | Lecktests, SSRF-Tests | Sonnet; **Opus Pflicht** |
+| **R3** Layout volle Breite | Abschnitt 6a im React-Frontend: volle Breite, 4-Spalten-Raster für Timelines/Profil/Medien, Pop-ups zwischen den Leisten, gekapselt in `app/javascript/ghostnode/**` | R0 | 7–9 | Bildschirmfotos 1400/390, Raster ohne Lücken, a11y | Sonnet; Haiku i18n |
+| **R4** Fotofunktionen | Profil-Raster, Alben (neues Modell + AP-Collection), Entdecken-Raster, Alt-Text-Erinnerung (Logik nach Pixelfed-Vorbild, Kopfzeilen) | R3 (UI), R2 | 7–9 | 10 Bilder, Alben bei Gegenstelle sichtbar, EXIF weg | Sonnet; Opus prüft Upload |
+| **R5a** Moderation | Admin an Webseiten-Rechte/Audit, Recht `federation.moderate`, Server-Stufen | R1b | 3–4 | wie E6a | Sonnet; **Opus Pflicht** |
+| **R5b** 18+-Einhängepunkte | Abschnitt 9 in Rails | R1b, R5a | 3–4 | Lecktests Tor | Sonnet; **Opus Pflicht** (high) |
+| **R6a** GhostPictures-Fusion | Alias + Pixelfed-`Move` (gestaffelt), Importer Pixelfed (MariaDB) → Mastodon (PostgreSQL) als Archiv-Beiträge ohne Zustellung, Sammlungen → Alben, GhostPictures danach nur lesend | R4 | 5–7 | Trockenlauf; Follower ziehen bei Testinstanz um | Sonnet; **Opus Pflicht** (high) |
+| **R6b** Webseiten-Föderation + Community | `Move` der Webseiten-Actors (wie E10b), `community.php`-Anbindung | R1b | 3–4 | wie E10b | Sonnet; Opus prüft |
+| **R7** Clubs/Events | Dienstkonto je Club oder Group-Actor (Entscheidung im Bau-Auftrag), Events | R1b | 5–8 (**unsicher**) | wie E10a | Sonnet; Opus prüft |
+| **R8** Betrieb | bestehende Rolle `37-mastodon.sh` erweitern (Backup-Hook, `check`, Theme/Assets bauen) | R0 | 2–3 | Mock-Test grün | Sonnet; **Opus Pflicht** |
+| **R9** Abschluss | Texte, i18n, a11y-Durchgang, Quellenseite, Lasttest | alle | 4–5 | wie E12 | Haiku/Sonnet/Opus |
+Summe ≈ **52–74 PT** (mit B0; **unsicher** ±40 %), kritischer Pfad B0 → R0 → R3 → R4 → R6a → R9; kein Mastodon-Cutover, nur der gestaffelte GhostPictures-`Move`.
 
 ---
 
@@ -493,12 +546,14 @@ Der Webseiten-Teil (`sozapi.php`, Recht `social.access`, OIDC-Dienst-App, Rückb
 
 ## 19. Offene Fragen an die Besitzerin (mit Empfehlung)
 
-**Entschieden am 20.12.2026:** 1 Ersatz an Ort und Stelle auf `social.<domain>` = **ja** · 3 Community-Mikroblog geht auf = **ja** · 4 Webseiten-Föderation 9.2 mit `Move` ablösen = **ja** ·
+**Entschieden am 20.12.2026** (Abschnitte 2–17 beschreiben Option L; gilt bis zur Antwort auf Frage 0)**:** 1 Ersatz an Ort und Stelle auf `social.<domain>` = **ja** · 3 Community-Mikroblog geht auf = **ja** · 4 Webseiten-Föderation 9.2 mit `Move` ablösen = **ja** ·
 5 Framework = **Laravel** (Empfehlung des Plans: Pixelfed-Fork als Basis, Abschnitt 2) · 6 V1 = **Text + Bilder (≤ 10), keine Videos**, Länge wie jetzt ·
 2 (Lead, ohne Einwand) Cutover nicht von den Apps abhängig machen, Ankündigung ≥ 30 Tage; weil Pixelfed die Client-API großteils mitbringt, liegt E11 **vor** dem Cutover – wird sie nicht
 rechtzeitig fertig, findet der Cutover trotzdem statt. · Oberfläche: Aufbau wie Mastodon, volle Breite, eigenes Design (Abschnitt 6a). · GhostStrip nicht Teil der Fusion.
 
 **Noch offen:**
+0. **Ruby oder Laravel (neu, wichtigste Frage):** GhostSocials als Ausbau unseres **Mastodon-Forks (Ruby, Option R)** statt Pixelfed-Fork in Laravel (Option L)? **Empfehlung: R**
+   (kein Mastodon-Umzug, Apps und Föderation sofort, ≈ ⅓ weniger Aufwand; Vergleich Abschnitt 2b). Bei R entfallen die Fragen 7 und 8 bzw. werden kleiner (Namen bleiben auf Mastodon), Frage 9 betrifft dann den Archiv-Import.
 7. **Fork-Basis bestätigen:** GhostSocials startet als **Fork von Pixelfed** (Tag v0.15.2, wie GhostPictures) statt als neue Laravel-App? **Empfehlung: ja** (≈ 25 PT weniger, GhostPictures-Umzug
    fast 1 : 1, Apps großteils sofort); Preis: Pixelfed-Updates regelmäßig einmergen, Valkey bleibt.
 8. **Namenskonflikte bei der Fusion:** Hat dieselbe GhostID auf Mastodon und Pixelfed **verschiedene** Namen, behält das Konto den **Mastodon-Namen** (Hauptdomain), der Pixelfed-Name wird
