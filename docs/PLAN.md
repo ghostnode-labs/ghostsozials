@@ -16,8 +16,15 @@ Ein eigenes föderiertes soziales Netzwerk **GhostSocials** (ActivityPub) mit zw
 - **Fotos** (Pixelfed-Idee): Beitrag mit bis zu **10 Bildern**, Alt-Text je Bild, Profil-Raster, Alben/Sammlungen, Entdecken-Raster.
 
 Zusammen mit den Entscheidungen der Besitzerin (20.12.): offene Föderation mit Sperrliste, Anmeldung nur mit GhostID, Rechte/Sperren/
-Panik/18+-Tor von der Webseite, **ersetzt** später die Mastodon-Instanz auf `social.<domain>` (Umzug, Abschnitt 11), etwa **halb übernommener,
-halb eigener Code** (Mastodon: Ruby → PHP portiert; Pixelfed: PHP angepasst), jede übernommene Stelle gekennzeichnet (Abschnitt 12).
+Panik/18+-Tor von der Webseite, etwa **halb übernommener, halb eigener Code** (Mastodon: Ruby → PHP portiert; Pixelfed: PHP angepasst), jede übernommene Stelle gekennzeichnet (Abschnitt 12).
+
+**Fusion (Entscheidung der Besitzerin 20.12.2026):** am Ende sind **drei Dienste eine App** (`ghostsozials`):
+1. **GhostSocials** (Mastodon auf `social.<domain>`) → **Ersatz an Ort und Stelle** (gleiche Domain, URLs, Schlüssel; Abschnitt 11) – Frage 1 = ja.
+2. **GhostPictures** (Pixelfed auf seiner Subdomain) → Konten, Follower, Beiträge/Bilder, Sammlungen werden übernommen; die Pixelfed-Domain läuft im **Alt-Domain-Modus** weiter
+   und zieht die Konten per `Move` in das GhostSocials-Konto derselben GhostID (Abschnitt 11a).
+3. **GhostCommunity-Mikroblog** der Webseite (`comm_posts`) geht in GhostSocials auf – Frage 3 = ja; die Webseiten-Föderation 9.2 wird mit `Move` abgelöst – Frage 4 = ja (Abschnitt 10).
+Clubs/Events bleiben in der Webseite und werden über GhostSocials veröffentlicht. **GhostStrip ist nicht Teil der Fusion** (eigener Dienst, nur der neutrale interne Einhängepunkt, Abschnitt 9).
+Ziel: **eine föderierende Identität je Person** (`@name@social.<domain>`), alte Adressen bleiben erreichbar.
 Namensbedeutung: Ghost = Datenschutz/Unabhängigkeit von Big Tech, Node = dezentrales Netz, Labs = Open Source – daher: selbst betrieben, kein
 Tracking, kein US-Cloud-Dienst.
 
@@ -214,14 +221,14 @@ Bau Sonnet, **Prüfung Opus (high)**, Tests: Leck-Tests (nichts im HTML, Suche, 
 
 ## 10. Verhältnis zur Webseite (GhostCommunity)
 
-**Entscheidung (Empfehlung, Begründung):**
+**Entscheidung der Besitzerin 20.12.2026 (Fusion, Fragen 3 und 4 = ja):**
 1. **GhostSocials ist der einzige föderierende Server.** Die Webseite föderiert nach dem Umzug **nicht mehr selbst** (`activitypub.php`/`ap.php` Version 9.2 werden abgelöst).
    Grund: „keine zwei föderierenden Identitäten je Person“, eine Prüfstelle, ein Schlüsselbund, eine Sperrliste. Die GhostNode-Föderation 8.1 (`federation.php`, Ed25519, Partner-Server) ist ein anderes Protokoll und bleibt unberührt.
 2. **Bestehende Webseiten-Actors** (`@name@<hauptdomain>`): pro Konto, das bei der Webseite `ap_on` hat, wird beim Umzug ein GhostSocials-Konto angelegt (gleiche GhostID) und ein **`Move`** vom alten Actor gesendet (`movedTo`, `alsoKnownAs` beidseitig) – Follower ziehen mit. Die Webseite behält **12 Monate** nur eine schlanke „Alt-Antwort“: WebFinger, Actor-Dokument mit `movedTo`, 410/301 für Objekte, Schlüssel bleibt zum Signieren des `Move`; danach entfernen. Fremde Inhalte hat die Webseite nie gespeichert (9.2 „nur ausgehend“) – nichts zu migrieren außer Follower-Zeilen.
 3. **Clubs und Events** bleiben in der Webseite (Verwaltung, Mitglieder, Rechte). GhostSocials veröffentlicht öffentliche, gelistete Clubs als **Group-Actors** und Events als `Event` über die Webseiten-API `club.*` (Etappe E11) – nie Mitglieder, nie 18+. Die Club-Leitung schaltet „im Fediverse“ in der Webseite.
-4. **Mikroblog der Webseite** (`comm_posts` in `community.php`): Empfehlung – der öffentliche Beitragsstrom wandert nach GhostSocials; `community.php` zeigt Links/einen eingebetteten Strom (signierte Lese-API oder Link, **unsicher**: Aufwand) und behält Profile, Clubs, Events, Chat. Alte `comm_posts` werden **nicht** migriert, solange die Besitzerin nichts anderes sagt (Frage 3).
+4. **Mikroblog der Webseite** (`comm_posts` in `community.php`): **entschieden** – der öffentliche Beitragsstrom wandert nach GhostSocials (Fusion); `community.php` zeigt Links/einen eingebetteten Strom (signierte Lese-API oder Link, **unsicher**: Aufwand) und behält Profile, Clubs, Events, Chat. Alte `comm_posts` werden **nicht** föderiert migriert (Frage 3 wie empfohlen); auf Wunsch später ein Archiv-Import als lokale, nicht föderierte Beiträge (eigene kleine Aufgabe in E11).
 5. Profil „GhostProfile“ der Webseite verlinkt das GhostSocials-Konto (`rel=me`, `alsoKnownAs`), nur auf Wunsch der Person; Bildquelle `picture`-Claim als Startavatar.
-6. **GhostStrip** (18+ Darkroom): eigener Dienst; interner Anschluss siehe Abschnitt 9 – öffentlich keine Föderation.
+6. **GhostStrip** (18+ Darkroom): **nicht Teil der Fusion**, bleibt eigener Dienst; nur der interne Einhängepunkt aus Abschnitt 9 – öffentlich keine Föderation.
 
 ---
 
@@ -273,6 +280,41 @@ Umfragen, Listen, Filter – das Ergebnis legt das Router-Schema in E0/E2 fest, 
 **Backups:** der Backup-Tar enthält DB-Dump (mit `private_key_enc`) **und** `/etc/ghostnode` (mit dem Hauptschlüssel) – die Verschlüsselung schützt also nicht gegen jemanden mit dem Backup.
 Backups deshalb wie Geheimnisse behandeln (0600, nur root, Ablage nur eigener Server/Storage Box); ob `ghostnode-backup` verschlüsselt, prüft E9 (**unsicher**).
 **Datenschutz:** gleicher Verantwortlicher, gleicher Zweck, neues System → Ankündigung ≥ 30 Tage, Datenschutzerklärung (Besitzerin) vor dem Cutover anpassen, Ausschlussliste oben.
+
+---
+
+## 11a. Umzug von GhostPictures (Pixelfed) – Fusion
+
+**Ausgangslage:** Pixelfed v0.15.2 (Commit `b19607f1…`) auf `pixel.<domain>` (Webseiten-Modul `66-pixelfed.sh`), MariaDB (eigene DB), Valkey, Medien unter `/var/lib/ghostnode-pixelfed`;
+Anmeldung per GhostID (Tabelle `user_oidc_mappings` = OIDC-`sub`, Recht `pixelfed.access`). Pixelfed-Adressen (geprüft im Klon, `routes/*.php`, `app/Models/{Profile,Status}.php`):
+Actor `https://pixel.<domain>/users/<name>` (keyId `#main-key`), Profil-HTML `/<name>`, Beitrag `/p/<name>/<id>` (+ `/activity`), Sammlung `/c/<id>`, Shared Inbox `/f/inbox`,
+Konto-Inbox `/users/<name>/inbox`, Instanz-Actor `/i/actor`, `followers_synchronization` vorhanden. Schlüssel liegen **unverschlüsselt** in `profiles.private_key` (bzw. Instanz-Actor-Tabelle).
+IDs: Pixelfed-Snowflake mit **eigener Epoche** (`config/snowflake.php`, 10.02.2019) – passt nicht zum Mastodon-Aufbau.
+
+**Was fremde Follows am Leben hält (Analyse):** Ein fremder Server kennt die Person als `@name@pixel.<domain>` (Actor-URI + Schlüssel). Drei Wege:
+| Weg | Was bleibt | Was bricht | Bewertung |
+|---|---|---|---|
+| A **Alt-Domain-Modus + `Move`** (Empfehlung) | GhostSocials bedient `pixel.<domain>` als **zweite lokale Domain nur für Altbestand**: WebFinger, Actor (Schlüssel übernommen), alte Beitrags-/Sammlungs-URLs, Inboxen. Dann sendet jeder Alt-Actor ein `Move` auf das GhostSocials-Konto derselben GhostID (`alsoKnownAs` vorher gesetzt). Follower auf Mastodon/Misskey/Pixelfed-Servern mit Move-Unterstützung ziehen automatisch um; alte Beiträge bleiben unter ihren URIs abrufbar und gehören weiter dem Alt-Actor | Server ohne Move-Unterstützung: Follower bleiben am Alt-Actor (der Alt-Actor zeigt `movedTo`, neue Beiträge kommen dort nicht mehr an) | erfüllt „eine Identität je Person“, kein Bruch für die meisten Gegenstellen |
+| B Alt-Domain dauerhaft als eigene Identität | alles | zwei Identitäten je Person, zwei Profile, Fusion nur in der Oberfläche | widerspricht dem Ziel |
+| C nur Weiterleitung (301) + `Move` ohne laufenden Alt-Actor | nichts Verlässliches | `Move` muss vom Alt-Actor signiert und dessen Actor-Dokument mit `movedTo` abrufbar sein; ohne laufenden Actor scheitert die Prüfung beim Empfänger | nicht machbar |
+
+**Schritte (Weg A):**
+1. **Vorbereitung:** Bestandsaufnahme nur lesend (Konten, Beiträge, Medien-GB, Sammlungen, Stories, Videos, Follower-Hosts, Konten **ohne** GhostSocials-Gegenstück, Namenskonflikte).
+2. **Importer** `ghostnode ghostsozials import-pixelfed` (nur lesen, eigene MariaDB-nur-lesen-Rolle): `users`/`profiles` (GhostID über `user_oidc_mappings`), Schlüssel (sofort mit secretbox
+   verschlüsselt), `statuses` + `media` (Bilder neu kodiert; Videos nur, wenn Frage 6 es erlaubt, sonst Vorschaubild + Hinweis), `followers` (Pixelfed-Tabellen­namen am Klon prüfen), `likes`, `bookmarks`,
+   `collections` + `collection_items`, `user_filters` (Stumm/Block), `instances` (Sperren → `hosts`-Stufen). Importierte Pixelfed-Beiträge bekommen **neue interne IDs** (Mastodon-Aufbau), ihre
+   alte ID steht in `legacy_id` + `uri`; die Router-Tabelle `legacy_paths` bedient `/p/<name>/<alte-id>` und `/c/<id>`. Trockenlauf, idempotent, Delta.
+3. **Zuordnung je Person:** gleiche GhostID mit GhostSocials-Konto → Pixelfed-Konto wird **Alt-Actor dieses Kontos** (Profilreiter „Fotos“ zeigt die alten Bilder mit); ohne GhostSocials-Konto →
+   GhostSocials-Konto wird angelegt (Benutzername: Pixelfed-Name, bei Kollision Ausweichregel, Frage 7); Pixelfed-Konten ohne GhostID (Altbestand) → nur Archiv, kein `Move`.
+4. **Staging/Generalprobe** wie Abschnitt 11 (Schritte 3–4), zusätzlich: `Move` an eigene Testinstanz, Follower ziehen um.
+5. **Cutover** (erst **nach** dem Mastodon-Cutover, weil die Ziel-Konten auf `social.<domain>` existieren müssen): Pixelfed auf Wartung, Warteschlangen abarbeiten, Delta-Import, nginx
+   `pixel.<domain>` → GhostSocials (Alt-Domain-Modus), Prüfung, dann `Move` **gestaffelt** (≤ 50 Konten/h, damit fremde Server nicht drosseln).
+6. **Danach:** Alt-Domain-Modus bleibt **mindestens 12 Monate** (wie die Webseiten-Actors), danach nur noch WebFinger + Actor mit `movedTo` + 410; Pixelfed-Daten 30 Tage unverändert, dann
+   Rolle stilllegen (`ghostnode pixelfed remove` behält Daten). Rückfall: in den ersten 24 h nginx zurück auf Pixelfed – **vor** dem ersten `Move`; nach `Move` nur Vorwärtskorrektur.
+7. **Nicht übernommen:** Passwörter, 2FA, Sitzungen, OAuth-Tokens/-Apps, IPs, E-Mails, Stories (laufen ohnehin ab), Direktnachrichten (**unsicher**, Frage 8), Pixelfed-Gruppen (Beta).
+
+**Technische Folge für den Kern (E0/E2):** „lokal“ heißt **Domain-Liste** (`social.<domain>` = Hauptdomain, `pixel.<domain>` = Alt-Domain nur für Altbestand/`Move`; die Webseiten-Actors
+der Hauptdomain behält die Webseite selbst, Abschnitt 10.2); Router, WebFinger, Signaturen und Tag-Manager arbeiten von Anfang an mit dem Host der Anfrage. Neue Konten nur auf der Hauptdomain.
 
 ---
 
