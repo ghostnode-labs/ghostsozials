@@ -38,7 +38,7 @@ erstellen, Zitate, Livestreaming, Stories, Direktnachrichten als eigenes Chatsys
 | Medien | lokal unter `storage/media`, Neukodierung (GD oder Imagick, EXIF weg), später optional Storage Box | Datensparsamkeit; Speicher-Anbieter der Webseite (Hetzner) | S3 (US-Cloud-Gefahr) |
 | Oberfläche | serverseitig gerenderte Seiten + kleine Skripte (kein Single-Page-App-Zwang, keine Inline-Skripte), 4-Spalten-Raster, GhostNode-Look | Barrierefreiheit, CSP, kleiner Aufwand; Mastodon-React-Frontend wird **nicht** übernommen (Marke/Design/Umfang) | eigene React-App |
 | Anmeldung | nur GhostID über OIDC der Webseite (Dienst-App `ghostsozials`, Recht `social.access`) | Regel der Besitzerin; kein Passwort im Dienst | – |
-| Domain | Betrieb auf `social.<domain>` mit **derselben URL-Struktur wie Mastodon** (`/users/<name>`, `/users/<name>/statuses/<id>`, `/inbox`, `/users/<name>/inbox`) | Umzug ohne Identitätswechsel (Abschnitt 11) | neue Struktur + Move für alle |
+| Domain | Betrieb auf `social.<domain>` mit **derselben URL-Struktur wie Mastodon v5** – **beide** Schemata je Konto (`accounts.id_scheme`): alt `/users/<name>[/statuses/<id>]`, neu (Standard seit Mastodon 4.5) `/ap/users/<konto-id>[/statuses/<id>]`; dazu `/inbox`, `/actor`, `/@name`, `/@name/<id>`, `/contexts/<a>-<b>` | Umzug ohne Identitätswechsel (Abschnitt 11) | neue Struktur + Move für alle |
 
 Nebenbedingungen: keine Cloud-Dienste von US-Anbietern; externe Bibliotheken nur mit geprüfter Lizenz, gepinnt, in `THIRD-PARTY.md`.
 
@@ -48,7 +48,7 @@ Nebenbedingungen: keine Cloud-Dienste von US-Anbietern; externe Bibliotheken nur
 
 1. **Kern**: Konfiguration, Router, DB-Schicht + Migrationen, Vorlagen, i18n (de/en/fr/ja, `assets/i18n/*.tsv` wie die Webseite), Protokoll.
 2. **Site**: OIDC-Client, signierte Webseiten-API (Client + Empfänger), `gate_check()`, `perm_check()`, Audit-Weitergabe.
-3. **Konten/Actor**: lokale Konten, Schlüssel (RSA 2048, mit secretbox verschlüsselt), Actor-Dokument, WebFinger, NodeInfo, `host-meta`, Instanz-Actor.
+3. **Konten/Actor**: lokale Konten, Schlüssel (RSA 2048, mehrere je Konto wie Mastodon `keypairs`, mit secretbox verschlüsselt), Actor-Dokument, WebFinger, NodeInfo, `host-meta`, Instanz-Actor.
 4. **Signaturen**: cavage-12 rein/raus, RFC 9421 rein (bei `Signature-Input`), Digest, Wiederholungsschutz, Schlüsselwechsel.
 5. **Netzwächter**: SSRF-Schutz (https, Port 443, öffentliche IP nach DNS festgenagelt, 10 s, 1 MB, ≤ 2 Weiterleitungen) – Vorbild eigene Webseite `netguard.php`.
 6. **Inhalte**: Bereinigung (aus Webseite-E0), Linkify, Erwähnungen, Hashtags, Emoji-Anzeige fremder Server (nur Bild über Proxy), Inhaltswarnung.
@@ -58,7 +58,7 @@ Nebenbedingungen: keine Cloud-Dienste von US-Anbietern; externe Bibliotheken nur
 10. **Föderation raus/rein**: Zustellung (Shared Inbox, Parallelität, Host-Zustand), Inbox-Verarbeitung, Abruf, Folgen/Accept/Reject/Undo/Move/Flag/Block.
 11. **Moderation**: Server-Stufen (`none|silence|suspend|reject_media|adult`), Meldungen, Filter, AutoMod-Wortlisten, Konto-Sperren, Audit, Recht `federation.moderate`.
 12. **Fotos (Pixelfed-Teil)**: Foto-Beitrag, Profil-Raster, Sammlungen/Alben, Entdecken, Alt-Text-Erinnerung, Bildpipeline.
-13. **Benachrichtigungen**: Liste, Filter, Web-Push (abschaltbar), E-Mail nie.
+13. **Benachrichtigungen**: Liste, Filter, Web-Push (nur Opt-in mit US-Anbieter-Hinweis, Abschnitt 5a.9), E-Mail nie.
 14. **Import/Export**: Mastodon-Importer, Konto-Export (Beiträge, Follower, Sperren), `Move`.
 15. **Betrieb**: Root-Script-Modul, Backup-Hook, Update, Prüfung (`ghostnode check`), Metriken.
 
@@ -67,17 +67,21 @@ Nebenbedingungen: keine Cloud-Dienste von US-Anbietern; externe Bibliotheken nur
 ## 4. Datenmodell (additiv, SQLite + MariaDB)
 
 Regeln wie in Plan Abschnitt 3 der Webseite: nur Ergänzen; eindeutige Schlüssel für lange URIs über `uri_h = sha256(uri)` (CHAR 64), URI als TEXT;
-IDs als **Snowflake-artige 64-Bit-Zahlen** (Zeitanteil + Zufall, eigene Umsetzung; kompatibel zu den Mastodon-IDs im Importer, weil diese in den
-Beitrags-URIs stecken – **unsicher**: ob alle Mastodon-IDs 64-bit-numerisch sind, vor E10 am Abzug prüfen).
+IDs als **Snowflake-artige 64-Bit-Zahlen im selben Aufbau wie Mastodon** (48 Bit Millisekunden `<< 16` | 16 Bit Folge/Zufall; Mastodon
+`lib/mastodon/snowflake.rb`, nur Aufbau übernommen) – so liegen neue IDs zeitlich sortiert **hinter** den importierten, Kollision → eindeutiger Index + neuer Versuch.
+Mastodon-IDs sind `bigint` (geprüft im Schema v5.0.4; Instanz-Actor hat die feste ID **−99**, also vorzeichenbehaftet speichern). IDs in JSON/JS immer als **Text** (> 2^53).
 
 Kerntabellen (Auszug, Feldlisten im Bau-Auftrag der Etappe):
-- `accounts` (lokal und fremd): `id`, `uri_h`, `uri`, `username`, `domain` (NULL = lokal), `display`, `note`, `avatar`, `header`, `fields` JSON, `locked`, `bot`,
-  `discoverable`, `indexable`, `moved_to`, `also_known_as` JSON, Zähler, `public_key`, `fetched_at`, `suspended`, `adult_mark` (Einhängepunkt).
-- `local_users`: `account_id`, `gid_sub` (GhostID-Nummer, eindeutig), `locale`, `role_cache`, `perm_cache_at`, `private_key_enc` (secretbox), `settings` JSON.
+- `accounts` (lokal und fremd): `id`, `uri_h`, `uri`, `id_scheme` (0 = `/users/<name>`, 1 = `/ap/users/<id>`, je Konto fest), `username`, `domain` (NULL = lokal), `display`, `note`, `avatar`, `header`, `fields` JSON, `locked`, `bot`,
+  `discoverable`, `indexable`, `moved_to`, `also_known_as` JSON, Zähler, `fetched_at`, `suspended`, `adult_mark` (Einhängepunkt).
+- `account_keys` (wie Mastodon-`keypairs`, mehrere Schlüssel je Konto): `account_id`, `fragment` (lokal, z. B. `#main-key` oder `#rsa-<hex>` – **keyId = Actor-URI + Fragment**), `uri` (fremd),
+  `type` (rsa/ed25519), `public_key`, `private_key_enc` (nur lokal, secretbox mit Schlüssel-Version), `revoked`, `expires_at`.
+- `local_users`: `account_id`, `gid_sub` (GhostID-Nummer, eindeutig), `locale`, `role_cache`, `perm_cache_at`, `settings` JSON.
 - `statuses`: `id`, `uri_h`, `uri`, `account_id`, `type` (note/photo), `text`, `html`, `summary` (CW), `sensitive`, `lang`, `visibility` (0 public, 1 unlisted, 2 followers, 3 direct),
   `reply_to_id`, `reply_to_account`, `conversation_id`, `boost_of_id`, `adult_mark` (Einhängepunkt), `edited_at`, `created_at`, `deleted_at`, `local`.
 - `status_edits`, `media` (`id`, `status_id`, `ord` 0–9, `path`, `mime`, `w`, `h`, `alt`, `focus`, `blurhash`, `remote_url`), `mentions`, `tags` + `status_tags`.
 - `follows`, `follow_requests`, `blocks`, `mutes`, `favourites`, `bookmarks`, `notifications`, `filters`, `lists` (optional E8), `collections` + `collection_items` (Alben).
+  `follows`, `follow_requests`, `blocks` und `favourites` führen die **Aktivitäts-ID** (`uri`) – beim Import aus Mastodon übernommen, weil ein späteres `Undo` die alte ID nennen muss.
 - `deliveries` (`jobs`): Ziel-Inbox, Körper, Priorität (Delete zuerst), Versuche, nächster Versuch.
 - `inbox_queue`, `seen_activities` (7 Tage), `hosts` (Stufe, Software, Fehlerzähler, `dead_since`, Notiz), `reports`, `audit` (lokal; Kopie an Webseite), `tombstones`, `media_cache`, `cache`, `settings`.
 - Übernahme aus Webseite-E0 (`ap_objects`, `ap_hosts`, `ap_follows`, `ap_inq`, `ap_notif`, `ap_interact`, `ap_reports_out`, `ap_media_cache`, `ap_groups`, `ap_tombstones`): **Entwurf übernehmen, Namen/Spalten an das neue Modell anpassen** (eigene Tabellen `statuses` statt Zwischenspeicher `ap_objects`, weil GhostSocials fremde Beiträge als eigene Zeilen führt, die nach 60 Tagen ohne Interaktion bereinigt werden).
@@ -91,7 +95,9 @@ Note-Aufbau und Erweiterungen (4.3/4.4), Aktivitäten-Tabelle (4.5), Signaturen 
 Timelines (8), Moderation (9), Datenschutz (10), Clubs als Gruppen (11), Performance (12). Änderungen gegenüber dem Webseite-Plan:
 
 1. **Eine Instanz, ein Konto je Person**: keine zweite föderierende Identität (Abschnitt 10).
-2. **Mastodon-Kompatibilität der URLs** (Abschnitt 11) – `/users/<name>`, `/@name` leitet auf das Profil, `/users/<name>/statuses/<id>`, `/inbox`, `/users/<name>/inbox`, `/users/<name>/outbox|followers|following|collections/featured`.
+2. **Mastodon-Kompatibilität der URLs** (Abschnitt 11) – je Konto beide Schemata wie Mastodon v5.0.4 (`config/routes.rb`): `/users/<name>` **und** `/ap/users/<id>` mit
+   `…/statuses/<id>[/activity|/replies|/likes|/shares]`, `…/inbox|outbox|followers|following|collections/<featured|tags>|followers_synchronization`; `/inbox`, `/actor` (Instanz-Actor, ID −99);
+   `/@name`, `/@name/<id>` (HTML-Adresse `url` jedes Beitrags – bleibt echte Seite, nie Hinweisseite), `/contexts/<a>-<b>`; HTML/JSON per `Accept`-Aushandlung (`Vary: Accept`).
 3. **Vier Sichtbarkeiten** inkl. „nicht gelistet“ (`to` = Follower, `cc` = Public) – Entscheidung 18.1/4.
 4. **Fotos**: `Note` mit bis zu 10 `Image`-Anhängen (`name` = Alt-Text, `blurhash`, `focalPoint`, `width`/`height`), wie Pixelfed/Mastodon sie senden und lesen (Pixelfed-Beiträge kommen als `Note`; `Image`/`Page`-Varianten beim Lesen akzeptieren – **unsicher**, am Fixture je Software prüfen).
 5. **Abgeleitete Objekte**: `Announce` bei Boost; `Update` bei Bearbeitung; `Delete` mit `Tombstone`; `Move`; `Flag` über den Instanz-Actor; `Add/Remove` für `featured`.
@@ -99,6 +105,29 @@ Timelines (8), Moderation (9), Datenschutz (10), Clubs als Gruppen (11), Perform
 7. **Aufbewahrung** 60 Tage fremde Beiträge ohne Interaktion; Medien-Proxy ≤ 5 GB, 14 Tage; Favoriten-Akteure werden gespeichert (Entscheidungen 18.1/3,5).
 8. **Offene Föderation mit Sperrliste**; allgemeine Sperrliste nicht öffentlich; eigenes Recht `federation.moderate`.
 9. **Test- und Staging-Betrieb**: bis zum Umzug föderiert die neue Instanz **nur mit einer Freigabeliste eigener Instanzen** (Alt-GhostSocials, Test-Instanz), weil jede föderierte Identität dauerhaft in fremden Servern steht.
+   Fremdkonten der Test-Domain, die dabei in Alt-GhostSocials (Mastodon) landen, überspringt der Importer.
+
+### 5a. Sicherheitsfestlegungen (Vorgaben für die Bau-Aufträge, Opus-Prüfung 20.12.2026)
+
+1. **Eingehende Signaturen:** cavage-12 (`rsa-sha256`/`hs2019`) und RFC 9421 (bei `Signature-Input`); Pflicht-Teile `(request-target)`/`@method`+`@target-uri`, `host`, `date`,
+   bei POST `digest` bzw. `content-digest` (gegen den rohen Körper geprüft); Zeitfenster wie Mastodon (`date` ≤ 1 h Abweichung, ≤ 12 h alt; `signed_request.rb` v5.0.4).
+   Der Besitzer der `keyId` muss **derselbe Actor** sein wie `actor` der Aktivität; Objekte fremder Herkunft (`id`-Host ≠ Actor-Host) werden nie geglaubt, sondern beim Ursprung abgerufen.
+   Schlüsselwechsel: bei Fehlschlag einmal Actor neu holen (Rate-Limit je Host), dann verwerfen.
+2. **Inbox:** Körper ≤ 1 MB, JSON-Tiefe ≤ 32, nur `application/activity+json`/`ld+json`; Signatur mit **zwischengespeichertem** Schlüssel sofort prüfen; fehlt der Schlüssel,
+   wird als „ungeprüft“ eingereiht und erst im Worker nach Schlüsselabruf geprüft – **nie** ungeprüft verarbeitet. Rate-Limit je Host/IP, Host-Stufe vor jeder Arbeit.
+3. **Ausgehend/Abruf:** jede Anfrage über den Netzwächter (https, 443, öffentliche IP inkl. IPv6/IPv4-mapped, kein 0.0.0.0/CGNAT/Link-Local, DNS-Antwort festgenagelt per `CURLOPT_RESOLVE`,
+   jede Weiterleitung neu geprüft); ausgehende GETs mit dem Instanz-Actor signiert (Gegenstellen mit „authorized fetch“).
+4. **Eigene Objekte abrufen:** „Nur Folgende“/„Direkt“-Beiträge per GET nur mit gültiger Signatur eines berechtigten Actors (Folgender bzw. Adressat), sonst 404 – Lecktest in E4.
+5. **Medien-Proxy:** nur Adressen, die in gespeicherten Objekten vorkommen (Zuordnung per ID, **keine** frei übergebene URL), Proxy-Links mit HMAC; nur JPEG/PNG/WebP/GIF nach Magic-Bytes,
+   **kein SVG**, neu kodiert; Auslieferung mit `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Content-Disposition: inline`.
+6. **Uploads:** Größe vor dem Dekodieren prüfen (`getimagesize`, ≤ 40 Megapixel gegen Pixelbomben), GD bevorzugt; bei Imagick nur mit `policy.xml` (Formate JPEG/PNG/WebP/GIF, Speicher-/Zeitgrenzen);
+   Dateiname nie vom Nutzer, Speicherpfad außerhalb von `public/`.
+7. **Schlüsselablage:** private Schlüssel nur `account_keys.private_key_enc` (libsodium secretbox, Schlüssel-Version vorn); Hauptschlüssel `GHOSTSOZIALS_KEY_SECRET` nur in
+   `/etc/ghostnode/ghostsozials.env`; nie in Logs, Ausnahmen, Exporten oder Admin-HTML (Test „Schlüssel nie in Logs“).
+8. **Prozesse:** Code gehört root (nur lesbar), FPM-Pool und Worker laufen als Systembenutzer `ghostsozials` mit Schreibrecht nur auf `storage/` und `cache/`; der Importer liest PostgreSQL
+   mit einer eigenen **nur-lesen**-Rolle.
+9. **Web-Push:** Zustellung läuft über den Push-Dienst des Browsers (Google, Apple, Mozilla = US-Anbieter) → **aus per Standard**, Einschalten nur durch die Person mit CLOUD-Act-Hinweis
+   (Regel der Webseite); Inhalt Ende-zu-Ende verschlüsselt (RFC 8291), nur „neue Benachrichtigung“ ohne Text.
 
 ---
 
@@ -119,20 +148,24 @@ Timelines (8), Moderation (9), Datenschutz (10), Clubs als Gruppen (11), Perform
 
 ## 7. Mastodon-Anteil (Ruby → PHP)
 
-Zu portierende Logik (Referenz `ghostnode-labs/mastodon` @ v5.0.4, jeweils mit Kopfzeile, Abschnitt 12):
-`app/lib/activitypub/{activity/*,parser/*,serializer,tag_manager,linked_data_signature(nur lesen)}`, `app/services/activitypub/{process_account,process_activity,fetch_remote_*,
+Zu portierende Logik (Referenz: **Upstream-Tag v5.0.4 = Commit `ba8e15a133`** – der Fork-Stand `3a7570e946` enthält 18 GhostNode-Commits und ist nicht die Quelle; jeweils mit Kopfzeile, Abschnitt 12):
+`app/lib/activitypub/{activity/*,parser/*,serializer,tag_manager}` (`linked_data_signature` **nicht** in V1: weitergeleitete Objekte werden stattdessen beim Ursprung neu abgerufen – kein JSON-LD-Kanonisieren als Angriffsfläche), `app/services/activitypub/{process_account,process_activity,fetch_remote_*,
 synchronize_followers,prepare_followers_synchronization}`, `app/lib/{text_formatter,status_cache_hydrator(Idee),feed_manager (Idee, Fan-out-on-read in PHP)}`,
 `app/validators/{status_length,status_pin,...}`, `app/models/concerns` (Sichtbarkeits-Regeln, `account_interactions`), `app/policies`, `app/lib/webfinger*`,
 `app/lib/request` (Signieren). **Nicht** portiert: React-Frontend, SCSS/Design, Maskottchen/Logos/Emoji-Sets, Sidekiq, Streaming-Server (Eigenbau über SSE/`nexus-live`, später).
-Mit „(Idee)“ markiert = nur gelesen, eigener Entwurf. Lizenz: AGPL-3.0 (`LICENSE`), `package.json`: AGPL-3.0-or-later → wir geben AGPL-3.0-only aus (zulässig).
+Mit „(Idee)“ markiert = nur gelesen, eigener Entwurf. Lizenz: **AGPL-3.0-or-later** (README „either version 3 … or any later version“, `package.json`) → in einem
+AGPL-3.0-only-Gesamtwerk zulässig (Wahl der Version 3); portierte Dateien behalten im Kopf `AGPL-3.0-or-later`.
 
 ---
 
 ## 8. Webseiten-API (Vertrag)
 
-Muster wie `botapi.php` / `siteapi.js`: **HMAC-SHA256 über den rohen JSON-Text**, Zeitstempel ± 120 s, Einmal-Nummer (nonce, gespeichert 10 min), Körper ≤ 64 KB,
-https nur lokal (`127.0.0.1` oder öffentliche Adresse), Antwort ebenfalls signiert. Schlüssel aus einem gemeinsamen Geheimnis
-(`GHOSTSOZIALS_SITE_SECRET`, `/etc/ghostnode/ghostsozials.env`, 0640) per HKDF mit zwei Kontexten: `ghostsozials-to-site-v1` und `site-to-ghostsozials-v1`.
+Muster wie `botapi.php` / `siteapi.js`: **HMAC-SHA256 über den rohen JSON-Text** (Kopfzeile, base64url, Vergleich mit `hash_equals`), `ts` und `n` **im signierten Körper**,
+Zeitstempel ± 120 s, Einmal-Nummer (128 Bit, gespeichert 10 min, atomar per eindeutigem Index), Körper ≤ 64 KB, `act` aus fester Liste.
+Transport: Ziel-Adresse fest aus der Konfiguration (nie aus Daten), entweder Loopback (`127.0.0.1`, gleicher Server) oder HTTPS mit Zertifikatsprüfung; **keine Weiterleitungen, kein Proxy**.
+**Antwort ebenfalls signiert und an die Anfrage gebunden** (enthält `n` der Anfrage + eigenes `ts`; der Client verwirft Antworten mit fremder Einmal-Nummer – sonst ließe sich ein altes `{ok:true}` wiederverwenden).
+Schlüssel aus einem gemeinsamen Geheimnis (`GHOSTSOZIALS_SITE_SECRET`, ≥ 32 Byte Zufall, `/etc/ghostnode/ghostsozials.env`, 0640 root:ghostsozials; auf der Webseite in deren env)
+per `hash_hkdf('sha256', …)` mit zwei Kontexten: `ghostsozials-to-site-v1` und `site-to-ghostsozials-v1` (Richtungen nie vertauschbar). Wechsel des Geheimnisses: Kopf `kid`, zwei Schlüssel gleichzeitig gültig während des Wechsels.
 Neues Modul `inc/modules/sozapi.php` + Endpunkt `sozapi.php` auf der Webseite; Empfänger `POST /siteapi` in GhostSocials. Jeder Aufruf: Audit auf beiden Seiten.
 
 **GhostSocials → Webseite** (`POST https://<web>/sozapi.php`, `{"act": …}`):
@@ -153,10 +186,16 @@ Neues Modul `inc/modules/sozapi.php` + Endpunkt `sozapi.php` auf der Webseite; E
 | `club.sync` (E11) | Club angelegt/geändert/entfernt → Group-Actor und Events aktualisieren |
 | `ping` | Gesundheitsprüfung |
 
-Regeln: **fail closed** – antwortet die Webseite nicht innerhalb 2 s, gilt „nicht erlaubt“ für Tor, Moderation und Admin (Lesen öffentlicher Seiten bleibt möglich);
-Caches kurz (Rollen 30 s, Tor 15 s, Zustand 5 s); Rechte werden nie dauerhaft lokal gespeichert; die Webseite vergibt nie über diese API Verified 18+. Anmeldung: OIDC
-(`oidc_service_client('ghostsozials', …, perm 'social.access')`, Weiterleitung `https://social.<domain>/auth/oidc/callback`), Konto-Schlüssel `sub` = GhostID-Nummer,
-Benutzername = `preferred_username` mit Ausweichregel wie im Mastodon-Fork (Kollision/gesperrt → Nummer). Keine zweite Passwort-/2FA-Abfrage (Regel der Webseite: 2FA beim Login).
+Regeln: **fail closed** – antwortet die Webseite nicht innerhalb 2 s, gilt „nicht erlaubt“ für Tor, Moderation und Admin, und `state.get` gilt als „Panik an / 18+ aus“
+(Lesen öffentlicher Seiten bleibt möglich). **Schreiben** (Beitrag, Folgen, Hochladen) braucht einen `user.get`-Stand ≤ 5 min; älter → nur Lesen, bis die Webseite wieder antwortet
+(sonst könnte ein gebanntes Konto bei Webseiten-Ausfall weiter posten). Caches kurz (Rollen 30 s, Tor 15 s, Zustand 5 s); Rechte werden nie dauerhaft lokal gespeichert;
+`audit.write` bei Ausfall → lokale Warteschlange, nachgeliefert, nie verworfen; die Webseite vergibt nie über diese API Verified 18+. Moderations-/Admin-Rechte wirken nur mit
+`twofa_ok` (Regel der Webseite: Zentrale-Rechte nur mit 2FA); RootAdmin/Besitzerin-Regeln der Webseite gelten unverändert, weil `perms[]` von dort kommt.
+Anmeldung: OIDC Authorization Code **mit PKCE S256, `state` und `nonce`** (`oidc_service_client('ghostsozials', …, perm 'social.access')`, Weiterleitung exakt
+`https://social.<domain>/auth/oidc/callback`); `id_token` geprüft: nur RS256, Schlüssel aus JWKS der Webseite (`kid`), `iss` exakt, `aud` = Client-ID, `exp`/`iat`, `nonce`.
+Sitzung serverseitig (Tabelle), Cookie `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`, neue Sitzungs-ID nach Login; **CSRF-Marke + `Origin`-Prüfung auf jedem ändernden Aufruf**.
+Konto-Schlüssel `sub` = GhostID-Nummer; Benutzername **neuer** Konten = `preferred_username` mit Ausweichregel wie im Mastodon-Fork (Kollision/gesperrt → Nummer); importierte Konten
+behalten ihren Mastodon-Namen unverändert (URL-Stabilität). Keine zweite Passwort-/2FA-Abfrage (Regel der Webseite: 2FA beim Login).
 
 ---
 
