@@ -10,6 +10,15 @@ eine AP-Server“. Der 18+-Teil steht nur im nicht öffentlichen Dokument; hier 
 
 ---
 
+## 0. Entscheidungen der Besitzerin (20.12.2026)
+
+- **Frage 0: Option R** – GhostSocials wird unser Mastodon-Fork (`ghostnode-labs/mastodon`, Zweig `ghostnode`, Ruby on Rails + React) mit Pixelfed-Funktionen, GhostNode-Layout (volle Breite, Aufbau wie Mastodon) und Webseiten-Anbindung. Kein Mastodon-Umzug. Abschnitte 2–17 (Option L) gelten nur noch als Referenz; maßgeblich sind §2b (Etappen R0–R9), §5a, §6a, §8, §9, §11a, §12.
+- **Code-Ort (Lead):** Code im Fork `ghostnode-labs/mastodon` (volle Upstream-Historie, Merges möglich); dieses Repo ist die Projekt-Heimat (Plan, Regeln, Doku, Werkzeuge). Ein Umzug des Codes hierher ist später möglich (Repo umbenennen), aber nicht nötig.
+- **Frage 8 (Lead, Empfehlung):** bei Namensgleichheit behält das Mastodon-Konto den Namen; das andere bekommt einen Umbenennungs-Vorschlag und eine Nachricht.
+- **Frage 9 (Lead, Empfehlung):** Direktnachrichten aus GhostPictures ziehen mit um (nur für die Beteiligten sichtbar).
+- **Frage 10:** offen (verschlüsselte Backups mit Schlüssel außerhalb des Servers) – Besitzerin entscheidet.
+- **Frage 7** entfällt (nur Option L).
+
 ## 1. Ziel
 
 Ein eigenes föderiertes soziales Netzwerk **GhostSocials** (ActivityPub) mit zwei Hälften:

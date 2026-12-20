@@ -5,8 +5,8 @@
   It will **replace the Mastodon instance** on `social.<domain>`; until the planned cutover Mastodon keeps running unchanged.
   It **fuses** GhostSocials (Mastodon), GhostPictures (Pixelfed) and the website's community microblog into one app; GhostStrip is **not** part of it (only a neutral internal hook).
   The plan is `docs/PLAN.md` (German) – stages B0, E0…E12 (option L) or R0…R9 (option R); one helper and one branch `work/<stage>` per stage.
-  **Stack decision pending (plan §2b, question 0):** option **L** = fork of Pixelfed (PHP 8.4 + Laravel, MariaDB, Valkey/Horizon) with ported Mastodon logic;
-  option **R** = extend our Mastodon fork (Ruby on Rails + React, PostgreSQL, Valkey, Sidekiq). Until the owner decides, only B0 (read-only inventory) runs.
+  **Stack decision (owner, 2026-12-20): option R** – the code lives in our Mastodon fork **ghostnode-labs/mastodon, branch `ghostnode`** (full upstream history, GitHub fork network, deployed by the root-script role `37-mastodon.sh`); this repo `ghostsozials` is the project home (plan, rules, docs, provenance tools, inventory). Former alternatives for reference: option **L** = fork of Pixelfed (PHP 8.4 + Laravel, MariaDB, Valkey/Horizon) with ported Mastodon logic;
+  option **R** = extend our Mastodon fork (Ruby on Rails + React, PostgreSQL, Valkey, Sidekiq). Stages R0…R9 run in the mastodon fork on branches `work/<stage>`; website-side stages (e.g. R1a) in ghostnode-labs/ghostenode.
 - Part of the GhostNode online system; website rules apply (see ghostnode-labs/ghostenode `CLAUDE.md`). Adapted for this repo:
   - Option L: PHP 8.4 + Laravel (pinned via `composer.lock`), production **MariaDB**, tests on in-memory **SQLite and MariaDB**; option R: Rails, PostgreSQL, RSpec + WebMock. Schema only through additive migrations (own ones prefixed `ghost_`), never drop user data. Upstream files stay untouched except marked `GHOSTNODE` blocks listed in `docs/upstream-patches.md`.
   - No secrets in code, Git or chat – only `/etc/ghostnode/ghostsozials.env` (0640 root:ghostsozials; the app's `.env` only points there). Never ask for passwords. Never publish the owner's e-mail address.
