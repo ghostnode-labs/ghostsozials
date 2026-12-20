@@ -33,8 +33,10 @@ rendert fremde `Event`-Objekte nicht sicher, deshalb steht alles im Text (nur Te
 - **GhostSocials** (`Ghostnode::Clubs`): `club.sync` startet nur `ClubSyncWorker(club)`; **der Stand wird immer abgeholt** (signierte `club.list`/`club.events`-Antwort), der
   Inhalt der Sync-Nachricht wird nie übernommen. Fehlt der Club in der Antwort → Konto sperren (`suspend!`, Delete/Update an Fremdserver), kommt er zurück → entsperren – **nie**,
   wenn eine Moderator:in es selbst gesperrt hat. Übertragungsfehler = nichts ändern, Sidekiq wiederholt. Alle 30 Minuten gleicht `ClubReconcileWorker` alles ab (Netz gegen verpasste Sync-Nachrichten);
-  vollständige Seitenfolge nötig, und würde mehr als die Hälfte (ab 4) der Konten wegfallen → Abbruch + Audit-Eintrag (Bremse). Schalter `GHOSTNODE_CLUBS=false`.
-- Texte aus der Webseite (Club-Mitglieder schreiben sie): Steuerzeichen raus, fremde Links raus, `@` → `＠`, `#` → `♯` (Mastodon liest auch `＃` als Hashtag), dazu `allowed_mentions: []` –
+  vollständige Seitenfolge nötig, und würde mehr als die Hälfte (mindestens 2) der Konten wegfallen → Abbruch + Audit-Eintrag (Bremse; eine leere Liste durch einen Fehler sperrt nie alle). Steht ein Club mit einem unerwarteten Feld in der Antwort, gilt er als „vorhanden, nicht veröffentlicht“ – nie als entfernt.
+  Hat eine Moderator:in das Konto vor dem Entfernen schon gesperrt (`removed_mod`), hebt eine Rückkehr des Clubs diese Sperre nicht auf. Schalter `GHOSTNODE_CLUBS=false`.
+- Links in Beiträgen/Bio (`url`) nur `https` auf den Host der Webseite (`GHOSTSOZIALS_SITE_URL` bzw. `OIDC_ISSUER`); Bilder nur `https` (beliebiger Host, Abruf über den SSRF-sicheren `Request`). Die Webseite nimmt die Adresse aus `site_url`/`GN_SITE_URL`, nicht aus dem Host-Kopf.
+- Texte aus der Webseite (Club-Mitglieder schreiben sie): Steuerzeichen raus, fremde Links aller Schemata raus (auch `gemini://`, `ipfs://`, `xmpp:`, `magnet:`), `@` → `＠`, `#` und `＃` → `♯`, dazu `allowed_mentions: []` –
   ein Club-Text kann nie jemanden erwähnen/benachrichtigen. Höchstens 10 neue Beiträge je Club und Lauf.
 - Audit (`audit.write`): `club.account_created/removed/restored/skipped`, `club.reconcile_brake`.
 
@@ -51,7 +53,8 @@ Actor/WebFinger/Outbox/API/Profilseite/Admin-Seite, Follow durch Fremdkonto. Web
 
 ## Offen / unsicher
 - Bild: die Webseite hat nur ein Banner; Avatar und Header nutzen dasselbe Bild (Mastodon schneidet zu). Ein eigenes Club-Logo wäre ein späteres Feld.
-- Ein Webseiten-Konto namens `club_…` könnte den Namen vor dem Club belegen (dann bekommt der Club `club_<id>`): Sperre des Präfixes `club_` bei Benutzernamen auf der Webseite empfohlen (nicht Teil von R7).
+- Benutzernamen `club` und `club_…` sind reserviert: auf der Webseite (`auth_username_reserved`, neue Konten/Umbenennung) und in GhostSocials (GhostID-Anmeldung weicht auf die Nummer aus). Bestehende Webseiten-Konten mit diesem Präfix behalten ihren Namen, bekommen in GhostSocials aber die Nummer.
+- Mehr als 30 Events im 120-Tage-Fenster: ein schon angekündigtes späteres Event kann aus der Liste rutschen; sein Beitrag wird dann gelöscht und später neu angelegt (bewusst: „nicht mehr gelistet“ muss sicher löschen, z. B. bei „nur Mitglieder“).
 - Benutzerlose lokale Konten sind in Mastodon selten (Instanz-Akteur); geprüft sind Actor, WebFinger, Outbox, Profilseite, REST (Lookup, Konto, Beiträge), Admin-Kontoseite/-Liste, Follow, Benachrichtigungen (`NotifyService` kennt `user.nil?`). Nicht einzeln geprüft: Suche (Elasticsearch), Verzeichnis, E-Mail-Pfade.
 - Im Verzeichnis (`/directory`) und in der Suche taucht das Konto auf, weil `discoverable` an ist; abschaltbar je Instanz, wenn gewünscht.
 - Avatar-Abruf: schlägt er fehl, wird er erst bei der nächsten Profiländerung wieder versucht.
