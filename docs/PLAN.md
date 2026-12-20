@@ -231,22 +231,48 @@ Bau Sonnet, **Prüfung Opus (high)**, Tests: Leck-Tests (nichts im HTML, Suche, 
 
 **Kernidee: Ersatz an Ort und Stelle statt Umzug per Move.** Bleibt die Domain `social.<domain>` und werden die Actor-/Objekt-URLs von Mastodon exakt übernommen
 (`https://social.<domain>/users/<name>`, `…/statuses/<id>`, gleiche Inbox-Pfade, gleiche **öffentliche Schlüssel**), merken fremde Server nichts: bestehende Follows, Follower-
-Listen und zwischengespeicherte Beiträge bleiben gültig. Nötig dafür: (a) **privaten Schlüssel** jedes Kontos aus Mastodon importieren (`accounts.private_key`) – ohne ihn würden fremde Server den neuen Schlüssel erst nach
-Signaturfehler/`Update` neu holen (Mastodon tut das, andere Server nicht alle – **unsicher**); (b) Beitrags-IDs und -URIs unverändert übernehmen; (c) Follower-Inboxen (`follows` + `accounts.inbox_url/shared_inbox_url` fremder Konten) importieren, damit sofort zugestellt wird;
-(d) `WebFinger`/NodeInfo-Antworten kompatibel; (e) `Move` nur für Konten, deren Handle sich ändert (Namensänderung) und für die Webseiten-Actors (Abschnitt 10).
+Listen und zwischengespeicherte Beiträge bleiben gültig. Nötig dafür:
+(a) **alle Schlüssel** jedes lokalen Kontos **und des Instanz-Actors (ID −99)** übernehmen. In Mastodon v5.0.4 liegen sie **nicht mehr** in `accounts.private_key` (Spalte entfernt,
+`db/post_migrate/20261016161747`), sondern in der Tabelle **`keypairs`** (mehrere je Konto, `type` rsa/ed25519/…, `local_fragment` = `#main-key` bei alten, `#rsa-<hex>` bei neueren Konten,
+`revoked`, `expires_at`), der private Teil **mit Rails-ActiveRecord-Encryption verschlüsselt** (Schlüssel in `/etc/ghostnode/mastodon.env`). Weg: Export **innerhalb des Mastodon-Containers**
+über `bin/rails runner` (Mastodon entschlüsselt selbst), direkt per Pipe in den Importer, der sofort mit secretbox neu verschlüsselt – nie als Klartext-Datei, nie im Log; kein Nachbau der
+Rails-Kryptografie in PHP. Ohne die Schlüssel würden fremde Server den neuen Schlüssel erst nach Signaturfehler/`Update` neu holen (Mastodon tut das, andere nicht alle – **unsicher**).
+(b) je Konto das **URL-Schema** (`accounts.id_scheme`: 0 = `/users/<name>`, 1 = `/ap/users/<id>`; seit Mastodon 4.5 ist 1 Standard für neue Konten – auf dieser jungen Instanz vermutlich
+fast alle) und alle Beitrags-IDs/-URIs unverändert übernehmen (`statuses.uri` ist bei lokalen Beiträgen gespeichert; lokale Konto-URIs berechnet Mastodon aus Schema + ID/Name);
+(c) Follower-Inboxen (`follows` + `accounts.inbox_url/shared_inbox_url` fremder Konten) importieren, damit sofort zugestellt wird, **mit den Aktivitäts-IDs** (`follows.uri`,
+`follow_requests.uri`, `blocks.uri`, Favoriten-IDs) – ein `Undo` nach dem Umzug muss die alte ID nennen;
+(d) `WebFinger`/NodeInfo-Antworten kompatibel, `followers_synchronization` (FEP-8fcf) und `/contexts/…` bedient;
+(e) **alte Medien-Adressen** (`/system/media_attachments/…`, `/system/accounts/avatars|headers/…`) bleiben abrufbar (Zuordnungstabelle oder gleicher Pfad), weil fremde Server sie verlinken;
+(f) gelöschte Beiträge/Konten als `tombstones` übernehmen (410 statt 404, IDs nie neu vergeben);
+(g) `Move` nur für Konten, deren Handle sich ändert (Namensänderung) und für die Webseiten-Actors (Abschnitt 10).
 Was bei geänderten Actor-URLs möglich wäre: nur `Move` (Follower müssen zustimmen/folgen neu, Beiträge bleiben am alten Konto) – daher wird die URL-Struktur gehalten.
+**Bestandsaufnahme vor E2** (Lead, nur lesend, nur Zählungen, keine Inhalte): Anteil `id_scheme` 0/1, `keypairs` nach `type`/`local_fragment`, Anzahl Zitate (`quotes`), Sammlungen,
+Umfragen, Listen, Filter – das Ergebnis legt das Router-Schema in E0/E2 fest, nicht erst in E10.
+**Nicht übernommen (Datensparsamkeit):** Passwort-Hashes, OTP-/WebAuthn-Daten, Sitzungen, OAuth-Tokens/-Apps, Web-Push-Abos, IP-Adressen (`users.*_ip`, `login_activities`,
+`session_activations`, `ip_blocks`), E-Mail-Adressen (gehören zur GhostID), Admin-Notizen nur nach Entscheidung.
 
 **Schritte:**
 1. **Vorbereitung** (vor E10): Bestandsaufnahme (Anzahl Konten, Beiträge, Medien-GB, Follower-Hosts, benutzte Funktionen: Listen, Umfragen, Filter, Boosts), Abzug der Mastodon-Tabellen auf Testserver, Ankündigung an alle Konten (≥ 30 Tage), Hinweis auf Verlust von Apps bis E13 (wenn Frage 2 so entschieden).
-2. **Importer** `ghostnode ghostsozials import-mastodon` (Lesezugriff auf PostgreSQL über `pdo_pgsql`, nur lesen): `accounts`/`users` (GhostID über `identities`/OIDC-`sub`, Schlüssel, Profil, Felder), `statuses` (+ `media_attachments`, `mentions`, `tags`, `status_edits`, `polls` nur Anzeige), `follows`, `follow_requests`, `blocks`, `mutes`, `favourites`, `bookmarks`, `account_domain_blocks`, `domain_blocks` (→ `hosts`-Stufen), `custom_filters`, Fremdkonten als Referenz; Medien aus Paperclip-/Pfaden kopieren und neu kodieren. **Trockenlauf** mit Bericht (Zahlen, Fehler, nicht übertragbare Teile), idempotent, wiederholbar (Delta-Lauf).
-3. **Staging**: GhostSocials auf eigener Test-Subdomain mit Kopie des Abzugs, **Föderation aus (Senke)**, Prüfung: Stichproben von Konten/Beiträgen/Medien, Schlüssel-Gleichheit, URL-Gleichheit, Leistungsmessung.
-4. **Generalprobe** mit Test-Konto auf eigener Gegenstelle (Mock + eigene Testinstanz): Follow, Antwort, Boost, Löschen über die übernommenen URLs.
-5. **Cutover-Fenster**: `ghostnode backup`; Mastodon auf Wartung/nur lesen (nginx 503 für Schreibwege, Sidekiq leeren); Delta-Import; nginx `social.<domain>` auf GhostSocials umstellen; Federation einschalten; Beobachtung (Zustellungen, Fehlerquote, Inbox-Verkehr) 2 h.
-6. **Nach dem Umzug**: Mastodon-Container gestoppt, **Daten 30 Tage unverändert aufbewahrt** (Backup bleibt), danach Rolle `social` stilllegen (`ghostnode mastodon remove` behält Daten laut bestehender Regel); Weiterleitung alter Mastodon-Pfade (`/@name/<id>`, `/web/…`, `/api/…` → Hinweisseite).
+2. **Importer** `ghostnode ghostsozials import-mastodon` (Lesezugriff auf PostgreSQL über `pdo_pgsql` mit eigener nur-lesen-Rolle; Schlüssel über den Container-Export aus (a)): `accounts`/`users` (GhostID über `identities`/OIDC-`sub`, `id_scheme`, `keypairs`, Profil, Felder), `statuses` (+ `media_attachments`, `mentions`, `tags`, `status_edits`, `polls` nur Anzeige), `follows`, `follow_requests`, `blocks`, `mutes`, `favourites`, `bookmarks`, `account_domain_blocks`, `domain_blocks` (→ `hosts`-Stufen), `custom_filters`, Fremdkonten als Referenz; Medien aus Paperclip-/Pfaden kopieren und neu kodieren. **Trockenlauf** mit Bericht (Zahlen, Fehler, nicht übertragbare Teile), idempotent, wiederholbar (Delta-Lauf).
+3. **Staging**: GhostSocials auf eigener Test-Subdomain **auf demselben Server** mit Kopie des Abzugs, **Föderation hart aus** (Worker ohne Zustellung + Netzsperre nach außen – die Kopie enthält die echten
+   privaten Schlüssel; eine einzige Zustellung von dort wäre nicht rückholbar), Zugriff nur Lead/Besitzerin, Kopie samt Schlüsseln nach der Probe löschen (personenbezogene Daten).
+   Prüfung: Stichproben von Konten/Beiträgen/Medien, Schlüssel-Gleichheit (öffentlicher Teil je keyId), URL-Gleichheit, Leistungsmessung.
+4. **Generalprobe** mit Test-Konto auf eigener Gegenstelle (Mock + eigene Testinstanz, Namensauflösung der echten Domain nur dort per Hosts-Eintrag auf die Staging-Instanz): Follow, Antwort, Boost, Unfollow (`Undo` mit alter ID), Löschen über die übernommenen URLs.
+5. **Cutover-Fenster**: `ghostnode backup`; Mastodon auf Wartung/nur lesen (nginx 503 mit `Retry-After` für Schreibwege **und** Inbox – fremde Server stellen später erneut zu); Sidekiq-Zustellwarteschlange
+   **abarbeiten lassen** bis leer (nicht löschen), dann stoppen; Delta-Import; nginx `social.<domain>` auf GhostSocials umstellen; Federation einschalten; Beobachtung (Zustellungen, Fehlerquote, Inbox-Verkehr) 2 h.
+6. **Nach dem Umzug**: Mastodon-Container gestoppt, **Daten 30 Tage unverändert aufbewahrt** (Backup bleibt; mit der 14-Tage-Rotation liegen sie also bis zu 44 Tage vor), danach Rolle `social` stilllegen
+   (`ghostnode mastodon remove` behält Daten laut bestehender Regel); `/@name/<id>` und `/@name` bleiben **echte Seiten** (das ist die `url` jedes Beitrags im Fediverse); nur `/web/…`, `/api/…`,
+   `/settings/…`, `/auth/…` → Hinweisseite (bis E13).
 7. **Rückfall (Rollback)**: innerhalb der ersten 24 h: nginx zurück auf Mastodon, Mastodon-Daten unverändert → Beiträge, die in der Zwischenzeit nur in GhostSocials entstanden, gehen per Export (Outbox-JSON) und Wiedereinspielung **nicht automatisch** zurück (Bekanntgabe vorher). Danach nur Vorwärtskorrektur. Importer ändert Mastodon nie.
-8. **Ausnahmen**: Konten mit abweichendem Handle (Umbenennung) → `Move`; Konten ohne GhostID (Notzugang des Besitzers: Passwortanmeldung `/auth/sign_in` entfällt, Ersatz: GhostID-Anmeldung der Besitzerin); Mastodon-Funktionen ohne Gegenstück (Listen/Filter teils, Umfragen nur Anzeige) in der Ankündigung nennen.
+   Grenzen ehrlich: bereits gesendete `Delete`/`Undo`/`Accept` sind draußen nicht rückholbar, in GhostSocials angenommene Follows fehlen in Mastodon, Inbox-Eingänge dieser Zeit fehlen dort ebenfalls.
+   **Empfehlung:** die ersten 2 h (Beobachtung) als **Schreibsperre** für lokale Konten fahren (Lesen + Inbox an) – dann ist der Rückfall in dieser Zeit fast verlustfrei; Inbox-Rohdaten dieser Zeit
+   werden aufgehoben (7 Tage), um sie bei Rückfall prüfen zu können.
+8. **Ausnahmen**: Konten mit abweichendem Handle (Umbenennung) → `Move`; Konten ohne GhostID (Notzugang des Besitzers: Passwortanmeldung `/auth/sign_in` entfällt, Ersatz: GhostID-Anmeldung der Besitzerin); Mastodon-Funktionen ohne Gegenstück (Listen/Filter teils, Umfragen nur Anzeige – späte Stimmen fremder Server werden verworfen, **Zitate** und Mastodon-5-**Sammlungen** nur als Link/Anzeige, `quote_authorizations` bleiben abrufbar – **unsicher**, am Abzug zählen) in der Ankündigung nennen.
 
 **Risiko:** Schlüssel-/ID-Übernahme ist der heikelste Teil (Opus-Prüfung, Sicherheit); Importer läuft nur mit Backup davor.
+**Backups:** der Backup-Tar enthält DB-Dump (mit `private_key_enc`) **und** `/etc/ghostnode` (mit dem Hauptschlüssel) – die Verschlüsselung schützt also nicht gegen jemanden mit dem Backup.
+Backups deshalb wie Geheimnisse behandeln (0600, nur root, Ablage nur eigener Server/Storage Box); ob `ghostnode-backup` verschlüsselt, prüft E9 (**unsicher**).
+**Datenschutz:** gleicher Verantwortlicher, gleicher Zweck, neues System → Ankündigung ≥ 30 Tage, Datenschutzerklärung (Besitzerin) vor dem Cutover anpassen, Ausschlussliste oben.
 
 ---
 
