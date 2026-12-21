@@ -19,7 +19,7 @@ The stack (fork of Pixelfed in Laravel or of Mastodon in Rails) is decided by th
 
 | Our file | Origin (project, file) | Version/commit | Licence | Changes |
 |---|---|---|---|---|
-| _(none yet)_ | | | | |
+| fork `app/lib/ghostnode/purge_guard.rb` | Mastodon, `app/workers/scheduler/suspended_user_cleanup_scheduler.rb` | v5.0.4 (ba8e15a133) | AGPL-3.0-or-later, Copyright (c) 2016-2026 Eugen Rochko & other Mastodon contributors | batching/guard logic adapted into a GhostNode guard class; own naming, extra checks for the 18+ gate |
 
 ## Libraries (pinned, licence checked)
 
