@@ -282,6 +282,7 @@ Neues Modul `inc/modules/sozapi.php` + Endpunkt `sozapi.php` auf der Webseite; E
 | `perm.check` (`sub`, `perm`) | Live-Prüfung vor sensiblen Aktionen (Sperren, Admin) | `{ok}` |
 | `audit.write` (`sub`, `action`, `target`, `meta`) | Audit der Webseite (Moderation, Rollen, Sperren, Tor-Entscheidungen) | `{id}` |
 | `club.list` / `club.events` (E10a) | öffentliche, gelistete Clubs/Events zum Föderieren (nie Mitgliederlisten, nie 18+) | JSON |
+| `report.adult` (`rid`, `cnt`) (R5c/R5d) | Meldung mit markierten Beiträgen: nur Meldungsnummer + Anzahl (ganze Zahlen ≥ 1, sonst 400); Webseite speichert je `rid` (Upsert), Protokoll nur im maskierten 18+-Log, Anzeige nur für wirksame 18+-Moderatoren (`adult.moderate` + eigenes Verified 18+); bearbeitet wird in GhostSocials | `{ok}` |
 
 **Webseite → GhostSocials** (`POST /siteapi`):
 | act | Zweck |
